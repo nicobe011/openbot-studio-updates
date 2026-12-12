@@ -150,8 +150,8 @@ nsis:
   artifactName: OpenBot-Studio-${version}+studio.9-${arch}-Setup.${ext}
   shortcutName: OpenBot Studio
   uninstallDisplayName: OpenBot Studio ${version}
-  installerIcon: build/icon-studio.png
-  uninstallerIcon: build/icon-studio.png
+  installerIcon: build/icon-studio.ico
+  uninstallerIcon: build/icon-studio.ico
 linux:
   category: Development
   icon: build/icon-studio.png

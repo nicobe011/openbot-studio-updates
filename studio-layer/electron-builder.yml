@@ -131,7 +131,7 @@ mac:
     - dmg
     - zip
 win:
-  icon: build/icon-studio.ico
+  icon: build/icon-studio.png
   executableName: OpenBot Studio
   extraResources:
     - from: .openbot-build/voice/runtime
@@ -150,8 +150,8 @@ nsis:
   artifactName: OpenBot-Studio-${version}+studio.9-${arch}-Setup.${ext}
   shortcutName: OpenBot Studio
   uninstallDisplayName: OpenBot Studio ${version}
-  installerIcon: build/icon-studio.ico
-  uninstallerIcon: build/icon-studio.ico
+  installerIcon: build/icon-studio.png
+  uninstallerIcon: build/icon-studio.png
 linux:
   category: Development
   icon: build/icon-studio.png

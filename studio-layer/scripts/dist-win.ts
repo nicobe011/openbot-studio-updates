@@ -17,12 +17,12 @@ for (const step of steps) {
   if (result.stdout) process.stdout.write(result.stdout);
   if (result.stderr) process.stderr.write(result.stderr);
   if (result.status !== 0) {
-    const tail = `${result.stdout ?? ""}\n${result.stderr ?? ""}`
+    const lines = `${result.stdout ?? ""}\n${result.stderr ?? ""}`
       .split(/\r?\n/)
-      .filter((line) => line.trim().length > 0)
-      .slice(-25)
-      .join(" | ")
-      .slice(-3500);
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0);
+    const interesting = lines.filter((line) => /error|failed|⨯|cannot|not found|enoent/i.test(line));
+    const tail = [...interesting.slice(-12), ...lines.slice(-8)].join(" | ").slice(-3500);
     console.log(`::error::dist-win falhou no passo: ${step.join(" ")} (exit ${result.status}) :: ${tail}`);
     process.exit(result.status ?? 1);
   }

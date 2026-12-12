@@ -1,92 +1,29 @@
 name: Build e release do OpenBot Studio
-
-on:
-  workflow_dispatch:
-  push:
-    paths:
-      - .github/workflows/build-release.yml
-      - studio-layer/**
-
-permissions:
-  contents: write
-
-concurrency:
-  group: build-release
-  cancel-in-progress: false
-
+on: { workflow_dispatch: null, push: { paths: [".github/workflows/build-release.yml", "studio-layer/**"] } }
+permissions: { contents: write }
+concurrency: { group: build-release, cancel-in-progress: false }
 jobs:
   build-release:
     runs-on: windows-2025
     timeout-minutes: 90
-    env:
-      CSC_IDENTITY_AUTO_DISCOVERY: "false"
-      GH_TOKEN: ${{ github.token }}
-    GITHUB_TOKEN: ${{ github.token }}
+    env: { CSC_IDENTITY_AUTO_DISCOVERY: "false", GH_TOKEN: "${{ github.token }}", GITHUB_TOKEN: "${{ github.token }}" }
     steps:
-      - name: Checkout deste repositório (camada Studio)
-        uses: actions/checkout@v4
-
-      - name: Clonar upstream na base e aplicar a camada
-        shell: bash
-        run: |
-          set -euxo pipefail
-          git config --global core.longpaths true
-          git init app
-          git -C app remote add origin https://github.com/nightly-labs/openbot.git
-          git -C app fetch --depth 1 origin 9462ac122e96d0812a778147c741e74b9d60b67c || git -C app fetch origin
-          git -C app checkout 9462ac122e96d0812a778147c741e74b9d60b67c
-          cp -a studio-layer/. app/
-          # Ícones binários viajam em base64 (conector só sobe texto).
-          for f in build/icon-studio.ico build/icon-studio.png; do
-            if [ -f "app/$f.b64" ]; then base64 -d "app/$f.b64" > "app/$f"; rm "app/$f.b64"; fi
-          done
-          ls app/build/icon-studio.ico app/package.json
-
-      - name: Set up Bun
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.2
-
-      - name: Set up Node
-        uses: actions/setup-node@v4
-        with:
-          node-version-file: app/.nvmrc
-
-      - name: Instalar dependências
-        shell: bash
+      - uses: actions/checkout@v4
+      - shell: bash
+        run: git config --global core.longpaths true && git init app && git -C app remote add origin https://github.com/nightly-labs/openbot.git && (git -C app fetch --depth 1 origin 9462ac122e96d0812a778147c741e74b9d60b67c || git -C app fetch origin) && git -C app checkout 9462ac122e96d0812a778147c741e74b9d60b67c
+      - shell: bash
+        run: cp -a studio-layer/. app/ && for f in build/icon-studio.ico build/icon-studio.png; do if [ -f "app/$f.b64" ]; then base64 -d "app/$f.b64" > "app/$f" && rm "app/$f.b64"; fi; done; ls app/build/icon-studio.ico app/package.json
+      - uses: oven-sh/setup-bun@v2
+        with: { bun-version: 1.4.2 }
+      - uses: actions/setup-node@v4
+        with: { node-version-file: app/.nvmrc }
+      - shell: bash
         working-directory: app
         run: bun install --frozen-lockfile
-
-      - name: Compilar instalador NSIS
-        shell: bash
+      - shell: bash
         working-directory: app
         run: bun run dist:win
-
-      - name: Gerar manifesto e criar release latest
-        shell: bash
-        run: |
-          set -euo pipefail
-          installer=$(ls app/dist/OpenBot-Studio-*-x64-Setup.exe | head -1)
-          name=$(basename "$installer")
-          size=$(stat -c%s "$installer")
-          sha=$(sha256sum "$installer" | cut -d' ' -f1)
-          version=$(node -p "require('./app/package.json').version")
-          build=$(node -p "require('./app/package.json').studioBuild")
-          cat > update-manifest.json <<EOF
-          {
-            "version": "$version",
-            "build": $build,
-            "installerUrl": "https://github.com/nicobe011/openbot-studio-updates/releases/latest/download/$name",
-            "sha256": "$sha",
-            "size": $size,
-            "notes": "OpenBot Studio $version+studio.$build — atualização automática pelo GitHub."
-          }
-          EOF
-          cat update-manifest.json
-          tag="studio.$build"
-          if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" "$installer" update-manifest.json --clobber
-            gh release edit "$tag" --latest
-          else
-            gh release create "$tag" "$installer" update-manifest.json --title "OpenBot Studio $version+studio.$build" --notes "Build automática via GitHub Actions." --latest
-          fi
+      - shell: bash
+        run: node make-manifest.mjs && cat update-manifest.json
+      - shell: bash
+        run: gh release view "$(cat release-tag.txt)" >/dev/null 2>&1 && gh release upload "$(cat release-tag.txt)" "$(cat installer-path.txt)" update-manifest.json --clobber && gh release edit "$(cat release-tag.txt)" --latest || gh release create "$(cat release-tag.txt)" "$(cat installer-path.txt)" update-manifest.json --title "$(cat release-title.txt)" --notes "Build automatica via GitHub Actions." --latest

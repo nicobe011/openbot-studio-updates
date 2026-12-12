@@ -16,11 +16,12 @@ concurrency:
 
 jobs:
   build-release:
-    runs-on: windows-latest
+    runs-on: windows-2025
     timeout-minutes: 90
     env:
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
       GH_TOKEN: ${{ github.token }}
+    GITHUB_TOKEN: ${{ github.token }}
     steps:
       - name: Checkout deste repositório (camada Studio)
         uses: actions/checkout@v4
@@ -28,8 +29,11 @@ jobs:
       - name: Clonar upstream na base e aplicar a camada
         shell: bash
         run: |
-          set -euo pipefail
-          git clone --filter=blob:none https://github.com/nightly-labs/openbot.git app
+          set -euxo pipefail
+          git config --global core.longpaths true
+          git init app
+          git -C app remote add origin https://github.com/nightly-labs/openbot.git
+          git -C app fetch --depth 1 origin 9462ac122e96d0812a778147c741e74b9d60b67c || git -C app fetch origin
           git -C app checkout 9462ac122e96d0812a778147c741e74b9d60b67c
           cp -a studio-layer/. app/
           # Ícones binários viajam em base64 (conector só sobe texto).

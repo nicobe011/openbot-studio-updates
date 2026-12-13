@@ -1,7 +1,8 @@
 import { WA_AGENT_MODE_LIMITS } from "@openbot/contracts/ipc";
 import type { AppTextKey, AppTranslate } from "@openbot/i18n";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@openbot/ui";
-import { createUniqueId } from "solid-js";
+import { Badge, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@openbot/ui";
+import { createSignal, createUniqueId, onCleanup } from "solid-js";
+import { useText } from "../../text";
 import type { WaCampaignStatus, WaJobStatus, WaMemoryKind, WaMode, WaOptInStatus, WaPipelineKind } from "./wa-model";
 
 export const WA_MODE_KEY = {
@@ -65,6 +66,24 @@ export function waInitials(name: string | null, phone: string): string {
   return digits.slice(-2) || "?";
 }
 
+export function waWaitMinutes(notBefore: string, nowMs: number): number {
+  return Math.ceil((Date.parse(notBefore) - nowMs) / 60_000);
+}
+
+export function WaWaitingBadge(props: { notBefore: string }) {
+  const { t, format } = useText();
+  const [nowMs, setNowMs] = createSignal(Date.now());
+  const timer = setInterval(() => setNowMs(Date.now()), 5_000);
+  onCleanup(() => clearInterval(timer));
+  const label = () => {
+    const minutes = waWaitMinutes(props.notBefore, nowMs());
+    if (minutes <= 0) return t("crm.wa.job.waitingNow");
+    if (minutes === 1) return t("crm.wa.job.waitingUnderMinute");
+    return t("crm.wa.job.waitingMinutes", { minutes: format.number(minutes) });
+  };
+  return <Badge variant="outline">{label()}</Badge>;
+}
+
 export function WaSelect<T extends string>(props: {
   label: string;
   options: readonly T[];
@@ -99,11 +118,6 @@ export function WaSelect<T extends string>(props: {
 
 export const WA_LIMITS = WA_AGENT_MODE_LIMITS;
 
-export function waTooLong(
-  t: AppTranslate,
-  field: string,
-  value: string,
-  limit: number,
-): string | undefined {
+export function waTooLong(t: AppTranslate, field: string, value: string, limit: number): string | undefined {
   return value.length > limit ? t("crm.wa.field.tooLong", { field, limit }) : undefined;
 }

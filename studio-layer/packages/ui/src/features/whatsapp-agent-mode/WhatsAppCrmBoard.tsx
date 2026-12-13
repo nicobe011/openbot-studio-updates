@@ -45,6 +45,7 @@ import {
   WA_OPT_IN_KEY,
   WA_PIPELINE_KIND_KEY,
   WaSelect,
+  WaWaitingBadge,
   waInitials,
   waTooLong,
 } from "./wa-parts";
@@ -65,6 +66,7 @@ interface BoardData {
   overview: WaOverview | null;
   contacts: WaContact[];
   pendingByContact: Record<string, number>;
+  queuedByContact: Record<string, string>;
   pipelines: WaPipelineWithStages[];
   campaigns: WaCampaign[];
   owners: WaConnectionAgent[];
@@ -126,6 +128,7 @@ export function WhatsAppCrmBoard(props: {
     overview: null,
     contacts: [],
     pendingByContact: {},
+    queuedByContact: {},
     pipelines: [],
     campaigns: [],
     owners: [],
@@ -156,13 +159,14 @@ export function WhatsAppCrmBoard(props: {
 
   const load = async () => {
     const current = ++loadRun;
-    const [overview, contacts, pipelines, campaigns, owners, pending] = await Promise.allSettled([
+    const [overview, contacts, pipelines, campaigns, owners, pending, queued] = await Promise.allSettled([
       actions().overview(),
       actions().listContacts({ limit: 1000 }),
       actions().listPipelines(),
       actions().listCampaigns(),
       actions().listConnectionAgents(),
       actions().listJobs({ status: "awaiting_approval", limit: 1000 }),
+      actions().listJobs({ status: "queued", limit: 1000 }),
     ]);
     const campaignRows = campaigns.status === "fulfilled" ? campaigns.value : data.campaigns;
     const statsEntries = await Promise.all(
@@ -188,6 +192,14 @@ export function WhatsAppCrmBoard(props: {
         const counts: Record<string, number> = {};
         for (const job of pending.value) counts[job.contactId] = (counts[job.contactId] ?? 0) + 1;
         draft.pendingByContact = counts;
+      }
+      if (queued.status === "fulfilled") {
+        const earliest: Record<string, string> = {};
+        for (const job of queued.value) {
+          const current = earliest[job.contactId];
+          if (!current || job.notBefore < current) earliest[job.contactId] = job.notBefore;
+        }
+        draft.queuedByContact = earliest;
       }
       draft.stats = Object.fromEntries(statsEntries);
       draft.loading = false;
@@ -368,6 +380,9 @@ export function WhatsAppCrmBoard(props: {
                           {format.number(data.pendingByContact[contact.contactId] ?? 0)}
                         </Badge>
                       </Show>
+                      <Show when={data.queuedByContact[contact.contactId]}>
+                        {(notBefore) => <WaWaitingBadge notBefore={notBefore()} />}
+                      </Show>
                       <Show when={contact.paused}>
                         <Badge variant="outline">{t("crm.wa.contact.paused")}</Badge>
                       </Show>
@@ -445,6 +460,9 @@ export function WhatsAppCrmBoard(props: {
             <Badge variant="destructive">
               {t("crm.wa.job.awaitingApproval")}: {format.number(data.pendingByContact[contact.contactId] ?? 0)}
             </Badge>
+          </Show>
+          <Show when={data.queuedByContact[contact.contactId]}>
+            {(notBefore) => <WaWaitingBadge notBefore={notBefore()} />}
           </Show>
           <For each={contact.tags}>{(tag) => <Badge variant="outline">{tag}</Badge>}</For>
         </span>

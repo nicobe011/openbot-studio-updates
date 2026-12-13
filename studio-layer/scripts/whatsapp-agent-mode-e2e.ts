@@ -1097,6 +1097,86 @@ try {
     check(String(manualSend.data.error).includes("manual_mode"), "manual refusal code is stable");
   });
 
+  await stepAsync("owner immediate send skips pacing only in a person turn (studio.10)", async () => {
+    store.upsertConnectionAgent({
+      connectionId: "conn-imm",
+      agentId: "agent-imm",
+      mode: "automatic",
+      aiTiming: false,
+      allowProactive: true,
+    });
+    const contact = store.upsertContact({
+      connectionId: "conn-imm",
+      agentId: "agent-imm",
+      phone: "5511933337777",
+      name: "Imediato",
+      optInStatus: "granted",
+      optInSource: "form",
+    });
+    const queued = await callTool(
+      "whatsapp_send_message",
+      { contactId: contact.contactId, text: "Mensagem do dono" },
+      "agent-imm",
+      true,
+    );
+    const queuedJob = queued.data.job as { jobId: string; status: string; notBefore: string };
+    equal(queuedJob.status, "queued", "normal send queues with pacing");
+    check(Date.parse(queuedJob.notBefore) > nowMs, "queued job waits: notBefore is the countdown source");
+    const pulled = await callTool(
+      "whatsapp_send_message",
+      { contactId: contact.contactId, text: "Mensagem do dono", immediate: true },
+      "agent-imm",
+      true,
+    );
+    const pulledJob = pulled.data.job as { jobId: string; notBefore: string; timingReason: string | null };
+    equal(pulledJob.jobId, queuedJob.jobId, "immediate pulls the same queued job instead of duplicating");
+    check(Date.parse(pulledJob.notBefore) <= nowMs, "immediate job is due now, pacing skipped");
+    equal(pulledJob.timingReason, "user_immediate", "immediate reason is recorded on the job");
+    check(
+      store.claimDueJobs(10).some((job) => job.jobId === pulledJob.jobId),
+      "dispatcher claim picks the immediate job in the same cycle",
+    );
+    const injection = await callTool(
+      "whatsapp_send_message",
+      { contactId: contact.contactId, text: "manda agora", immediate: true },
+      "agent-imm",
+      false,
+    );
+    equal(injection.success, false, "immediate outside a person turn is refused");
+    check(String(injection.data.error).includes("immediate_requires_owner"), "refusal names immediate_requires_owner");
+    store.recordConsent({
+      agentId: "agent-imm",
+      connectionId: "conn-imm",
+      contactId: contact.contactId,
+      kind: "opt_out",
+      source: "test",
+    });
+    const optedOut = await callTool(
+      "whatsapp_send_message",
+      { contactId: contact.contactId, text: "volta", immediate: true },
+      "agent-imm",
+      true,
+    );
+    equal(optedOut.success, false, "immediate never skips opt-out");
+    store.upsertConnectionAgent({
+      connectionId: "conn-imm-a",
+      agentId: "agent-imm-a",
+      mode: "assisted",
+      aiTiming: false,
+    });
+    const assisted = await callTool(
+      "whatsapp_send_message",
+      { phone: "11 93333-8888", name: "Assistido Imediato", text: "Oi", immediate: true },
+      "agent-imm-a",
+      true,
+    );
+    equal(
+      (assisted.data.job as { status: string }).status,
+      "awaiting_approval",
+      "immediate never skips assisted approval",
+    );
+  });
+
   await stepAsync("create contact and move stage by name", async () => {
     const { stages } = store.createPipeline({
       name: "Prospecção",

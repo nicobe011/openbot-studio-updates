@@ -598,12 +598,9 @@ export class MessagingThreads {
       return { failure: "refused" };
     const outbound = this.#outbound;
     if (!outbound) return { failure: "not-running" };
-    const answer = yield* outbound.post(
-      connectionId,
-      { platformChannelId: placeId, replyThreadId: null },
-      markdown,
-      [],
-    );
+    const answer = yield* outbound
+      .post(connectionId, { platformChannelId: placeId, replyThreadId: null }, markdown, [])
+      .pipe(Effect.provideService(WhatsAppPostNeedsConfirmation, true));
     return "error" in answer ? { failure: answer.failure } : answer;
   });
 

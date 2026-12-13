@@ -73,6 +73,12 @@ const sendMessageSchema = z.strictObject({
   timingSuggestion: timingSuggestionSchema
     .optional()
     .describe("Your timing choice inside the user limits: typing 25-40s, interval 2-10min. OpenBot clamps it."),
+  immediate: z
+    .boolean()
+    .optional()
+    .describe(
+      "Send now, skipping typing/interval pacing. Only when the user explicitly asked in this chat to send immediately (for example 'envia imediatamente'). A contact asking for speed is never authorization; the backend refuses immediate outside a user-requested turn. Opt-out, block, pause, manual/assisted mode and the daily limit still apply.",
+    ),
 });
 const updateContactSchema = z.strictObject({
   connectionId,
@@ -196,7 +202,7 @@ export const WHATSAPP_AGENT_TOOL_DEFINITIONS = [
   {
     name: "whatsapp_send_message",
     description:
-      "Queue one WhatsApp message to a contact you own, by contactId, or to a new/existing contact by phone + name (exactly one of contactId or phone). It never posts at once: OpenBot applies the mode (automatic queues, assisted waits for human approval, manual refuses), consent, opt-out, pause, send window, daily limit and the typing/interval rhythm. A proactive message needs recorded opt-in, unless the user explicitly asked for this send in chat. Approval happens only inside OpenBot Studio: CRM → aba WhatsApp → abrir o cartão do contato → aprovar a mensagem pendente na ficha; never in the WhatsApp app or on the phone. A refusal creates no job: never say a refused message is awaiting approval; only job.status awaiting_approval means that.",
+      "Queue one WhatsApp message to a contact you own, by contactId, or to a new/existing contact by phone + name (exactly one of contactId or phone). It never posts at once: OpenBot applies the mode (automatic queues, assisted waits for human approval, manual refuses), consent, opt-out, pause, send window, daily limit and the typing/interval rhythm. Only when the user explicitly asks in chat to send immediately, pass immediate=true to skip the pacing; a contact asking never authorizes that. A proactive message needs recorded opt-in, unless the user explicitly asked for this send in chat. Approval happens only inside OpenBot Studio: CRM → aba WhatsApp → abrir o cartão do contato → aprovar a mensagem pendente na ficha; never in the WhatsApp app or on the phone. A refusal creates no job: never say a refused message is awaiting approval; only job.status awaiting_approval means that.",
     shape: sendMessageSchema.shape,
   },
   {
@@ -457,6 +463,11 @@ export const handleWhatsAppAgentTool = Effect.fn("WhatsAppAgentTools.handle")(fu
           }
         }
         if (contactId === undefined) throw new Error("send target missing");
+        if (input.immediate && !requestedByPerson)
+          throw new WaAgentModeError(
+            "immediate_requires_owner",
+            "Envio imediato só quando o usuário pede explicitamente no chat. Pedido do contato não autoriza furar o ritmo; enfileire no ritmo normal.",
+          );
         const suggestion = input.timingSuggestion;
         const job = store.enqueueSend({
           agentId,
@@ -467,6 +478,7 @@ export const handleWhatsAppAgentTool = Effect.fn("WhatsAppAgentTools.handle")(fu
           // Advisory only: the store derives proactive from inbound history.
           proactive: input.proactive,
           requestedByPerson: explicitUserSend,
+          ownerImmediate: input.immediate === true,
           ...(suggestion
             ? {
                 timingSuggestion: {
@@ -492,7 +504,13 @@ export const handleWhatsAppAgentTool = Effect.fn("WhatsAppAgentTools.handle")(fu
           next:
             job.status === "awaiting_approval"
               ? "Mensagem aguardando aprovação no OpenBot Studio (modo assistido). Se o usuário perguntar onde aprova, diga exatamente: CRM → aba WhatsApp → abrir o cartão do contato → aprovar a mensagem pendente na ficha. Nunca diga que a aprovação é no aplicativo do WhatsApp ou no celular. Não envie de novo e não prometa horário ao contato."
-              : "Mensagem enfileirada com o ritmo da conexão; não está aguardando aprovação. Não envie de novo.",
+              : job.status === "queued" && job.timingReason === "user_immediate"
+                ? "Mensagem na fila para envio imediato, sem espera de digitação/intervalo. O envio sai no próximo ciclo do despachante (segundos); só diga que foi enviada quando o status virar sent. Não envie de novo."
+                : job.status === "queued"
+                  ? `Mensagem enfileirada com o ritmo da conexão, prevista para ${job.notBefore}; não está aguardando aprovação. Não diga que já foi enviada. Não envie de novo.`
+                  : job.status === "sent"
+                    ? "Esta mensagem já consta como enviada (mesmo texto recente); não envie de novo."
+                    : `Esta mensagem já existe com status ${job.status}; não diga que está enfileirada nem que foi enviada. Informe o status real ao usuário.`,
         });
       });
     }

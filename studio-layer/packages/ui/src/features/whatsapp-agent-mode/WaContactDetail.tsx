@@ -23,6 +23,7 @@ import {
   WA_MODE_KEY,
   WA_OPT_IN_KEY,
   WaSelect,
+  WaWaitingBadge,
   waInitials,
   waTooLong,
 } from "./wa-parts";
@@ -663,6 +664,9 @@ export function WaContactDetail(props: {
                 <li class="crm-card">
                   <div class="crm-card-head">
                     <Badge variant="secondary">{t(WA_JOB_KEY[job.status])}</Badge>
+                    <Show when={job.status === "queued"}>
+                      <WaWaitingBadge notBefore={job.notBefore} />
+                    </Show>
                     <span class="wa-muted">{when(job.notBefore)}</span>
                   </div>
                   <p class="wa-job-body" dir="auto">

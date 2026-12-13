@@ -1356,6 +1356,7 @@ export class WaAgentModeStore {
      * turn; a generic person turn (contactId sends, lists) never sets it.
      */
     requestedByPerson?: boolean;
+    ownerImmediate?: boolean;
     kind?: WaSendJobKind;
     campaignId?: string | null;
     timingSuggestion?: { typingSeconds?: number; intervalSeconds?: number; reason?: string };
@@ -1456,14 +1457,27 @@ export class WaAgentModeStore {
         .all(input.contactId, input.connectionId, dedupeSince),
     ).map(decodeJob);
     const duplicate = recentJobs.find((job) => job.body.trim().replace(/\s+/g, " ").toLowerCase() === normalizedBody);
-    if (duplicate) return duplicate;
+    if (duplicate) {
+      if (input.ownerImmediate && duplicate.status === "queued") {
+        const now = this.#timestamp();
+        this.#db
+          .prepare(
+            "UPDATE wa_send_jobs SET not_before = ?, typing_seconds = 0, interval_seconds = 0, timing_reason = 'user_immediate', updated_at = ? WHERE job_id = ? AND status = 'queued'",
+          )
+          .run(now, now, duplicate.jobId);
+        return this.job(duplicate.jobId);
+      }
+      return duplicate;
+    }
     if (owner.maxMessagesPerDay > 0 && this.#dailyQueuedCount(input.connectionId) >= owner.maxMessagesPerDay) {
       throw new WaAgentModeError(
         "daily_limit",
         `Limite diário de ${owner.maxMessagesPerDay} mensagens desta conexão atingido (campanha, follow-up e respostas somam). Tente amanhã ou peça ao usuário para ajustar o limite.`,
       );
     }
-    const timing = chooseTiming(owner, input.timingSuggestion, this.#random);
+    const timing = input.ownerImmediate
+      ? { typingSeconds: 0, intervalSeconds: 0, reason: "user_immediate" }
+      : chooseTiming(owner, input.timingSuggestion, this.#random);
     const nowMs = this.#now().getTime();
     const lastRow = databaseRow(
       this.#db
@@ -1474,11 +1488,10 @@ export class WaAgentModeStore {
         .get(input.connectionId, kind),
     );
     const lastMs = lastRow && isString(lastRow.last_not_before) ? Date.parse(lastRow.last_not_before) : 0;
-    let notBeforeMs = Math.max(
-      nowMs + timing.typingSeconds * 1000,
-      lastMs ? lastMs + timing.intervalSeconds * 1000 : 0,
-    );
-    if (kind !== "reply") notBeforeMs = nextSendWindowStart(owner, notBeforeMs);
+    let notBeforeMs = input.ownerImmediate
+      ? nowMs
+      : Math.max(nowMs + timing.typingSeconds * 1000, lastMs ? lastMs + timing.intervalSeconds * 1000 : 0);
+    if (kind !== "reply" && !input.ownerImmediate) notBeforeMs = nextSendWindowStart(owner, notBeforeMs);
     const now = this.#timestamp();
     const jobId = randomUUID();
     const status = mode === "assisted" ? "awaiting_approval" : "queued";
@@ -1665,7 +1678,7 @@ export class WaAgentModeStore {
         this.#db
           .prepare(
             `SELECT * FROM wa_send_jobs WHERE status = 'queued' AND not_before <= ?
-             ORDER BY not_before ASC, created_at ASC LIMIT ${clamp(limit, 1, 200)}`,
+             ORDER BY (timing_reason = 'user_immediate') DESC, not_before ASC, created_at ASC LIMIT ${clamp(limit, 1, 200)}`,
           )
           .all(now),
       );
@@ -1725,7 +1738,7 @@ export class WaAgentModeStore {
           });
           continue;
         }
-        if (job.kind !== "reply") {
+        if (job.kind !== "reply" && job.timingReason !== "user_immediate") {
           const windowStart = nextSendWindowStart(owner, nowMs);
           if (windowStart > nowMs) {
             this.#db
@@ -1744,7 +1757,8 @@ export class WaAgentModeStore {
             .run(new Date(retryAt).toISOString(), now, job.jobId);
           continue;
         }
-        const intervalMs = Math.max(job.intervalSeconds, owner.intervalMinSeconds) * 1000;
+        const intervalMs =
+          job.timingReason === "user_immediate" ? 0 : Math.max(job.intervalSeconds, owner.intervalMinSeconds) * 1000;
         if (!nextSlotByConnection.has(job.connectionId)) {
           const lastDispatch = databaseRow(
             this.#db

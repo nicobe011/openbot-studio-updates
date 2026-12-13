@@ -338,6 +338,12 @@ export class MessagingService {
       discord: (connectionId, send) => this.#outboundDiscord(connectionId, send),
       telegram: (connectionId, send) => this.#outboundTelegram(connectionId, send),
       slack: (connectionId, send) => this.#outboundSlack(connectionId, send),
+      presence: (connectionId, placeId, state) => {
+        const live = this.#live.get(connectionId);
+        if (!live?.identity || !live.adapter.presence) return Effect.void;
+        const target = live.adapter.placeId?.(placeId) ?? placeId;
+        return live.adapter.presence(target, state).pipe(Effect.catch(() => Effect.void));
+      },
     });
     this.#ingress?.handle((workspaceId, delivery) => this.deliver(workspaceId, delivery));
     const records = this.#threads.store.connections();

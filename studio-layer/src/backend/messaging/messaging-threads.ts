@@ -165,6 +165,7 @@ export interface MessagingOutbound {
     connectionId: string,
     send: MessagingTelegramSend,
   ): Effect.Effect<{ posted: true } | { failure: Exclude<MessagingPostFailure, "gone"> }>;
+  presence?(connectionId: string, placeId: string, state: "composing" | "paused"): Effect.Effect<void>;
   slack(
     connectionId: string,
     send: MessagingSlackSend,
@@ -602,6 +603,18 @@ export class MessagingThreads {
       .post(connectionId, { platformChannelId: placeId, replyThreadId: null }, markdown, [])
       .pipe(Effect.provideService(WhatsAppPostNeedsConfirmation, true));
     return "error" in answer ? { failure: answer.failure } : answer;
+  });
+
+  readonly presence = Effect.fn("MessagingThreads.presence")(function* (
+    this: MessagingThreads,
+    connectionId: string,
+    placeId: string,
+    state: "composing" | "paused",
+  ) {
+    if (!this.store.connection(connectionId)?.enabled) return;
+    const outbound = this.#outbound;
+    if (!outbound?.presence) return;
+    yield* outbound.presence(connectionId, placeId, state).pipe(Effect.catch(() => Effect.void));
   });
 
   #agentModeDispatch(connectionId: string, placeId: string, markdown: string): boolean {

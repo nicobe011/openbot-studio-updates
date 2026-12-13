@@ -5,6 +5,8 @@ import {
   Checkbox,
   ChevronLeft,
   ChevronRight,
+  CircleDot,
+  Clock3,
   Dialog,
   Download,
   DropdownMenu,
@@ -12,16 +14,33 @@ import {
   Field,
   IconButton,
   Input,
+  MessageCircle,
   Pencil,
   Plus,
+  Smartphone,
+  Tag,
   Textarea,
   toast,
   Upload,
+  UserRound,
 } from "@openbot/ui";
 import type { JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, createStore, For, Show, untrack } from "solid-js";
 import { useText } from "../../text";
-import type { CrmAgent } from "../crm/crm-model";
+import { AgentAvatar } from "../agents/AgentAvatar";
+import { Empty } from "../crm/CrmParts";
+import {
+  ColumnsMenu,
+  filterRows,
+  moveColumn,
+  orderColumns,
+  placeColumn,
+  Sheet,
+  type SheetColumn,
+  sortRows,
+  visibleColumns,
+} from "../crm/CrmSheet";
+import type { CrmAgent, SheetRange, SheetSort } from "../crm/crm-model";
 import { waErrorMessage } from "./wa-errors";
 import { downloadWaContactsCsv } from "./wa-export";
 import {
@@ -41,7 +60,6 @@ import {
   WA_CAMPAIGN_KEY,
   WA_JOB_KEY,
   WA_LIMITS,
-  WA_MODE_KEY,
   WA_OPT_IN_KEY,
   WA_PIPELINE_KIND_KEY,
   WaSelect,
@@ -73,6 +91,15 @@ interface BoardData {
   stats: Record<string, Record<string, number> | null>;
   loading: boolean;
   error: string | null;
+}
+
+export function waFormatPhone(phone: string): string {
+  const digits = phone.replace(/\D/gu, "");
+  if (digits.length === 13 && digits.startsWith("55"))
+    return `+55 (${digits.slice(2, 4)}) ${digits.slice(4, 9)}-${digits.slice(9)}`;
+  if (digits.length === 12 && digits.startsWith("55"))
+    return `+55 (${digits.slice(2, 4)}) ${digits.slice(4, 8)}-${digits.slice(8)}`;
+  return digits ? `+${digits}` : phone;
 }
 
 function WaDialog(props: {
@@ -150,6 +177,14 @@ export function WhatsAppCrmBoard(props: {
     query: "",
   });
   const [view, setView] = createSignal<WaView>("table");
+  const [sheet, setSheet] = createStore<{
+    sort: SheetSort | null;
+    hidden: string[];
+    order: string[];
+    widths: Record<string, number>;
+    find: Record<string, string>;
+    range: Record<string, SheetRange>;
+  }>({ sort: null, hidden: [], order: [], widths: {}, find: {}, range: {} });
   const [dialog, setDialog] = createSignal<WaDialogKind | null>(null);
   const [busy, setBusy] = createSignal(false);
   const [dragOver, setDragOver] = createSignal<string | null>(null);
@@ -325,86 +360,226 @@ export function WhatsAppCrmBoard(props: {
   const stageName = (contact: WaContact) =>
     data.pipelines.flatMap((entry) => entry.stages).find((stage) => stage.stageId === contact.stageId)?.name ??
     t("crm.wa.board.noStage");
-  const effectiveMode = (contact: WaContact) =>
-    contact.modeOverride ??
-    data.owners.find((owner) => owner.connectionId === contact.connectionId)?.mode ??
-    "automatic";
-  const contactTable = () => (
-    <div class="wa-table-wrap">
-      <Show when={visible().length === 0}>
-        <div class="crm-empty">
-          <h2>{t("crm.wa.table.none")}</h2>
+  const statusOf = (contact: WaContact): { label: string; variant: "secondary" | "outline" | "destructive" } => {
+    if (contact.blocked) return { label: t("crm.wa.contact.blocked"), variant: "destructive" };
+    if (contact.optInStatus === "opted_out") return { label: t("crm.wa.optIn.optedOut"), variant: "destructive" };
+    if (contact.optInStatus === "denied") return { label: t("crm.wa.status.notAuthorized"), variant: "destructive" };
+    if (contact.paused) return { label: t("crm.wa.contact.paused"), variant: "outline" };
+    if (!contact.lastMessageAt) return { label: t("crm.wa.status.new"), variant: "secondary" };
+    return { label: t("crm.wa.status.inConversation"), variant: "secondary" };
+  };
+  const tableColumns = (): SheetColumn<WaContact>[] => [
+    {
+      id: "contact",
+      label: t("crm.wa.table.contact"),
+      icon: MessageCircle,
+      width: 240,
+      sort: { kind: "text", value: (contact) => contact.name ?? contact.phone },
+      cell: (contact) => (
+        <span class="crm-sheet-name">
+          <span class="wa-avatar wa-avatar-sm" aria-hidden="true">
+            {waInitials(contact.name, contact.phone)}
+          </span>
+          <span class="wa-sheet-contact">
+            <Button variant="ghost" class="crm-sheet-open" onClick={() => props.onSelect(contact)}>
+              {contact.name ?? waFormatPhone(contact.phone)}
+            </Button>
+            <Show when={contact.name}>
+              <span class="wa-sheet-phone">{waFormatPhone(contact.phone)}</span>
+            </Show>
+          </span>
+        </span>
+      ),
+      text: (contact) => `${contact.name ?? ""} ${contact.phone}`,
+      total: (rows) => ({ label: t("crm.total.count"), lines: [format.number(rows.length)] }),
+    },
+    {
+      id: "stage",
+      label: t("crm.wa.table.stage"),
+      icon: Tag,
+      width: 150,
+      sort: { kind: "text", value: (contact) => stageName(contact) },
+      cell: (contact) => stageName(contact),
+      text: (contact) => stageName(contact),
+    },
+    {
+      id: "agent",
+      label: t("crm.wa.field.agent"),
+      icon: UserRound,
+      width: 200,
+      sort: { kind: "text", value: (contact) => agentName(contact.agentId) },
+      cell: (contact) => (
+        <span class="crm-owner">
+          <Show
+            when={props.agents.find((agent) => agent.id === contact.agentId)}
+            keyed
+            fallback={
+              <span class="crm-owner-none" aria-hidden="true">
+                <UserRound />
+              </span>
+            }
+          >
+            {(agent) => <AgentAvatar agent={agent} class="crm-avatar-sm" motion="hover" />}
+          </Show>
+          <span>{agentName(contact.agentId)}</span>
+        </span>
+      ),
+      text: (contact) => agentName(contact.agentId),
+    },
+    {
+      id: "number",
+      label: t("crm.wa.table.number"),
+      icon: Smartphone,
+      width: 190,
+      sort: { kind: "text", value: (contact) => contact.connectionId },
+      cell: (contact) => (
+        <span class="wa-sheet-contact">
+          <span class="wa-sheet-phone wa-sheet-own">{waFormatPhone(contact.connectionId)}</span>
+          <Show when={connectionLabel(contact.connectionId) !== contact.connectionId}>
+            <span class="wa-sheet-phone">{connectionLabel(contact.connectionId)}</span>
+          </Show>
+        </span>
+      ),
+      text: (contact) => `${waFormatPhone(contact.connectionId)} ${connectionLabel(contact.connectionId)}`,
+    },
+    {
+      id: "status",
+      label: t("crm.column.status"),
+      icon: CircleDot,
+      width: 240,
+      sort: { kind: "text", value: (contact) => statusOf(contact).label },
+      cell: (contact) => (
+        <span class="wa-badges">
+          <Badge variant={statusOf(contact).variant}>{statusOf(contact).label}</Badge>
+          <Show when={(data.pendingByContact[contact.contactId] ?? 0) > 0}>
+            <Badge variant="destructive">
+              {t("crm.wa.job.awaitingApproval")}: {format.number(data.pendingByContact[contact.contactId] ?? 0)}
+            </Badge>
+          </Show>
+          <Show when={data.queuedByContact[contact.contactId]}>
+            {(notBefore) => <WaWaitingBadge notBefore={notBefore()} />}
+          </Show>
+        </span>
+      ),
+      text: (contact) => statusOf(contact).label,
+    },
+    {
+      id: "lastActivity",
+      label: t("crm.wa.table.lastActivity"),
+      icon: Clock3,
+      width: 170,
+      sort: { kind: "date", value: (contact) => contact.lastMessageAt ?? contact.updatedAt },
+      cell: (contact) =>
+        format.date(new Date(contact.lastMessageAt ?? contact.updatedAt), {
+          dateStyle: "medium",
+          timeStyle: "short",
+        }),
+      text: (contact) => contact.lastMessageAt ?? contact.updatedAt,
+      filter: "none",
+    },
+  ];
+  const contactTable = () => {
+    const columns = tableColumns();
+    const ordered = orderColumns(columns, sheet.order);
+    const shown = visibleColumns(ordered, sheet.hidden);
+    const rows = sortRows(filterRows(visible(), shown, sheet.find, sheet.range), ordered, sheet.sort);
+    return (
+      <div class="crm-sheet-view wa-sheet-view">
+        <div class="crm-bar crm-sheet-view-bar">
+          <span class="crm-filter-total">{t("crm.wa.table.count", { count: rows.length })}</span>
+          <div class="crm-sheet-view-tools">
+            <ColumnsMenu
+              columns={ordered}
+              hidden={sheet.hidden}
+              moved={sheet.order.length > 0}
+              onChange={(hidden) =>
+                setSheet((draft) => {
+                  draft.hidden = hidden;
+                })
+              }
+              onReset={() =>
+                setSheet((draft) => {
+                  draft.order = [];
+                })
+              }
+            />
+          </div>
         </div>
-      </Show>
-      <Show when={visible().length > 0}>
-        <table class="wa-table">
-          <thead>
-            <tr>
-              <th scope="col">{t("crm.wa.table.contact")}</th>
-              <th scope="col">{t("crm.wa.table.stage")}</th>
-              <th scope="col">{t("crm.wa.field.agent")}</th>
-              <th scope="col">{t("crm.wa.field.connection")}</th>
-              <th scope="col">{t("crm.column.status")}</th>
-              <th scope="col">{t("crm.wa.table.lastActivity")}</th>
-            </tr>
-          </thead>
-          <tbody>
-            <For each={visible()}>
-              {(contact) => (
-                <tr
-                  class="wa-table-row"
-                  data-selected={props.selectedId === contact.contactId ? "" : undefined}
-                  onClick={() => props.onSelect(contact)}
-                >
-                  <td>
-                    <span class="wa-card-head">
-                      <span class="wa-avatar" aria-hidden="true">
-                        {waInitials(contact.name, contact.phone)}
-                      </span>
-                      <span>
-                        <span class="wa-card-title">{contact.name ?? contact.phone}</span>
-                        <span class="wa-muted">{contact.phone}</span>
-                      </span>
-                    </span>
-                  </td>
-                  <td>{stageName(contact)}</td>
-                  <td>{agentName(contact.agentId)}</td>
-                  <td>{connectionLabel(contact.connectionId)}</td>
-                  <td>
-                    <span class="wa-badges">
-                      <Badge variant="secondary">{t(WA_OPT_IN_KEY[contact.optInStatus])}</Badge>
-                      <Badge variant="outline">{t(WA_MODE_KEY[effectiveMode(contact)])}</Badge>
-                      <Show when={(data.pendingByContact[contact.contactId] ?? 0) > 0}>
-                        <Badge variant="destructive">
-                          {t("crm.wa.job.awaitingApproval")}:{" "}
-                          {format.number(data.pendingByContact[contact.contactId] ?? 0)}
-                        </Badge>
-                      </Show>
-                      <Show when={data.queuedByContact[contact.contactId]}>
-                        {(notBefore) => <WaWaitingBadge notBefore={notBefore()} />}
-                      </Show>
-                      <Show when={contact.paused}>
-                        <Badge variant="outline">{t("crm.wa.contact.paused")}</Badge>
-                      </Show>
-                      <Show when={contact.blocked}>
-                        <Badge variant="destructive">{t("crm.wa.contact.blocked")}</Badge>
-                      </Show>
-                    </span>
-                  </td>
-                  <td>
-                    {format.date(new Date(contact.lastMessageAt ?? contact.updatedAt), {
-                      dateStyle: "medium",
-                      timeStyle: "short",
-                    })}
-                  </td>
-                </tr>
-              )}
-            </For>
-          </tbody>
-        </table>
-      </Show>
-    </div>
-  );
+        <Sheet
+          label={t("crm.wa.view.table")}
+          columns={shown}
+          rows={rows}
+          rowId={(contact) => contact.contactId}
+          sort={sheet.sort}
+          widths={sheet.widths}
+          onSort={(sort) =>
+            setSheet((draft) => {
+              draft.sort = sort;
+            })
+          }
+          onHide={(id) =>
+            setSheet((draft) => {
+              draft.hidden = [...draft.hidden, id];
+            })
+          }
+          onMove={(id, step) =>
+            setSheet((draft) => {
+              draft.order = moveColumn(
+                ordered.map((column) => column.id),
+                shown.map((column) => column.id),
+                id,
+                step,
+              );
+            })
+          }
+          onPlace={(id, target, after) =>
+            setSheet((draft) => {
+              draft.order = placeColumn(
+                ordered.map((column) => column.id),
+                id,
+                target,
+                after,
+              );
+            })
+          }
+          onWidth={(id, width) =>
+            setSheet((draft) => {
+              if (width === null) delete draft.widths[id];
+              else draft.widths[id] = width;
+            })
+          }
+          find={sheet.find}
+          range={sheet.range}
+          onFind={(id, text) =>
+            setSheet((draft) => {
+              if (text === "") delete draft.find[id];
+              else draft.find[id] = text;
+            })
+          }
+          onRange={(id, range) =>
+            setSheet((draft) => {
+              if (range === null) delete draft.range[id];
+              else draft.range[id] = range;
+            })
+          }
+          onClearFilters={() =>
+            setSheet((draft) => {
+              draft.find = {};
+              draft.range = {};
+            })
+          }
+          empty={<Empty title={t("crm.wa.table.none")} />}
+          onOpen={(id) => {
+            const contact = data.contacts.find((entry) => entry.contactId === id);
+            if (contact) props.onSelect(contact);
+          }}
+          current={(contact) => contact.contactId === props.selectedId}
+          isPrivate={() => false}
+          onPrivate={() => undefined}
+        />
+      </div>
+    );
+  };
 
   const contactCard = (contact: WaContact) => (
     <article
@@ -424,13 +599,18 @@ export function WhatsAppCrmBoard(props: {
           </span>
           <span class="wa-card-title">{contact.name ?? contact.phone}</span>
         </span>
-        <span class="wa-muted">{contact.phone}</span>
+        <span class="wa-muted">{waFormatPhone(contact.phone)}</span>
         <Show when={contact.company}>{(company) => <span class="wa-muted">{company()}</span>}</Show>
         <Show when={contact.city || contact.segment}>
           <span class="wa-muted">{[contact.city, contact.segment].filter(Boolean).join(" · ")}</span>
         </Show>
-        <span class="wa-muted">
-          {agentName(contact.agentId)} · {connectionLabel(contact.connectionId)}
+        <span class="crm-owner">
+          <Show when={props.agents.find((agent) => agent.id === contact.agentId)} keyed>
+            {(agent) => <AgentAvatar agent={agent} class="crm-avatar-sm" motion="hover" />}
+          </Show>
+          <span>
+            {agentName(contact.agentId)} · {waFormatPhone(contact.connectionId)}
+          </span>
         </span>
         <span class="wa-muted">
           {t("crm.wa.card.lastActivity", {
@@ -449,7 +629,7 @@ export function WhatsAppCrmBoard(props: {
           )}
         </Show>
         <span class="wa-badges">
-          <Badge variant="secondary">{t(WA_OPT_IN_KEY[contact.optInStatus])}</Badge>
+          <Badge variant={statusOf(contact).variant}>{statusOf(contact).label}</Badge>
           <Show when={contact.paused}>
             <Badge variant="outline">{t("crm.wa.contact.paused")}</Badge>
           </Show>
@@ -809,6 +989,7 @@ export function WhatsAppCrmBoard(props: {
             </>
           }
         >
+          <p class="wa-muted wa-board-help">{t("crm.wa.board.howItWorks")}</p>
           <div class="wa-board">
             <Show when={columnContacts(null).length > 0}>{column(null)}</Show>
             <For each={stages()}>{(stage) => column(stage)}</For>

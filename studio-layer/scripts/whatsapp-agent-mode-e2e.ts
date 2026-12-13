@@ -2505,6 +2505,83 @@ try {
     }
   });
 
+  await stepAsync("studio.12: typing presence composing before send, paused after", async () => {
+    const presPath = join(root, "presence.db");
+    const presDb = new DatabaseSync(presPath);
+    try {
+      migrateOpenBotDatabase(presDb);
+      const presStore = newStore(presDb);
+      presStore.upsertConnectionAgent({
+        connectionId: "conn-presence",
+        agentId: "agent-presence",
+        mode: "automatic",
+        aiTiming: false,
+        allowProactive: true,
+      });
+      const contact = presStore.upsertContact({
+        connectionId: "conn-presence",
+        agentId: "agent-presence",
+        phone: "5511912340060",
+        optInStatus: "granted",
+        optInSource: "form",
+      });
+      const job = presStore.enqueueSend({
+        agentId: "agent-presence",
+        connectionId: "conn-presence",
+        contactId: contact.contactId,
+        body: "digitando de verdade",
+        idempotencyKey: "presence-1",
+        proactive: true,
+      });
+      check(job.typingSeconds > 0, "queued job carries a typing window");
+      const events: string[] = [];
+      const dispatcher = createWaAgentModeDispatcher({
+        store: presStore,
+        now: () => nowMs,
+        presence: (_connectionId, placeId, state) =>
+          Effect.sync(() => {
+            events.push(`${state}:${placeId}`);
+          }),
+        post: (_connectionId, placeId) =>
+          Effect.sync(() => {
+            events.push(`post:${placeId}`);
+            return { posted: true as const };
+          }),
+        warn: () => {},
+      });
+      await dispatcher.tick();
+      deepEqual(events, ["composing:5511912340060@s.whatsapp.net"], "composing shows during the typing window");
+      equal(presStore.job(job.jobId).status, "queued", "job still waits while composing");
+      advanceSeconds(3600);
+      await dispatcher.tick();
+      deepEqual(
+        events,
+        [
+          "composing:5511912340060@s.whatsapp.net",
+          "post:5511912340060@s.whatsapp.net",
+          "paused:5511912340060@s.whatsapp.net",
+        ],
+        "paused follows the real send to the same contact",
+      );
+      equal(presStore.job(job.jobId).status, "sent", "job sent after presence");
+      const immediate = presStore.enqueueSend({
+        agentId: "agent-presence",
+        connectionId: "conn-presence",
+        contactId: contact.contactId,
+        body: "agora",
+        idempotencyKey: "presence-2",
+        proactive: true,
+        ownerImmediate: true,
+      });
+      equal(immediate.typingSeconds, 0, "owner immediate skips the typing window");
+      await dispatcher.tick();
+      equal(events.filter((event) => event.startsWith("composing")).length, 1, "immediate sends without composing");
+      equal(presStore.job(immediate.jobId).status, "sent", "immediate job sent");
+    } finally {
+      presDb.close();
+    }
+  });
+
   await stepAsync("studio.8: tighten-only brake, wake, conversation, stage, day cap, idempotency scope", async () => {
     store.upsertConnectionAgent({
       connectionId: "conn-s8",

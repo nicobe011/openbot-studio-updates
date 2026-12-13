@@ -326,48 +326,41 @@
   white-space: pre-wrap;
 }
 
-.wa-table-wrap {
-  overflow-x: auto;
+.wa-sheet-view {
+  min-height: 420px;
   border: 1px solid var(--openbot-border);
   border-radius: var(--openbot-radius-md);
+  overflow: hidden;
 }
 
-.wa-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: var(--openbot-text-sm);
+.wa-avatar-sm {
+  width: 24px;
+  height: 24px;
+  font-size: var(--openbot-text-xs);
 }
 
-.wa-table th,
-.wa-table td {
-  padding: var(--openbot-space-2) var(--openbot-space-3);
-  border-bottom: 1px solid var(--openbot-border);
-  text-align: left;
-  vertical-align: middle;
+.wa-sheet-contact {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  line-height: var(--openbot-leading-sm);
 }
 
-.wa-table thead th {
+.wa-sheet-phone {
+  overflow: hidden;
   color: var(--openbot-text-secondary);
-  font-weight: var(--openbot-weight-semibold);
+  font-size: var(--openbot-text-sm);
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.wa-table-row {
-  cursor: pointer;
+.wa-sheet-own {
+  color: var(--openbot-text-primary);
+  font-weight: var(--openbot-weight-medium);
 }
 
-.wa-table-row:hover,
-.wa-table-row[data-selected] {
-  background: var(--openbot-bg-control-active);
-}
-
-.wa-table .wa-card-head {
-  display: flex;
-  align-items: center;
-  gap: var(--openbot-space-2);
-}
-
-.wa-table .wa-card-head > span:last-child {
-  display: flex;
-  flex-direction: column;
+.wa-board-help {
+  margin: 0;
+  font-size: var(--openbot-text-sm);
 }

@@ -2991,6 +2991,7 @@ export async function createApplicationServices({
   const whatsappAgentModeDispatcher = createWaAgentModeDispatcher({
     store: whatsappAgentModeStore,
     post: (connectionId, placeId, markdown) => service.messaging.deliver(connectionId, placeId, markdown),
+    presence: (connectionId, placeId, state) => service.messaging.presence(connectionId, placeId, state),
     warn: (message, detail) => logger.warn(message, detail),
     notifyApproval: (_job, contactName) => {
       const preference = notificationPreference.get();

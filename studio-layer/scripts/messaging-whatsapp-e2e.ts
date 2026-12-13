@@ -231,6 +231,10 @@ class FakeSocket implements WhatsAppSocket {
     return message;
   }
 
+  async sendPresenceUpdate(type: "composing" | "paused", toJid?: string) {
+    this.#phone.presence.push({ type, jid: toJid ?? "" });
+  }
+
   async requestPairingCode(_phoneNumber: string): Promise<string> {
     const hold = this.#phone.holdPairing;
     if (!hold) return PAIRING_CODE;
@@ -277,6 +281,7 @@ class FakeSocket implements WhatsAppSocket {
 class FakePhone {
   readonly sockets: FakeSocket[] = [];
   readonly sent: Sent[] = [];
+  readonly presence: Array<{ type: string; jid: string }> = [];
   readonly refused = new Map<string, string>();
   readonly noAccount = new Set<string>();
   readonly lookups: string[] = [];
@@ -2813,6 +2818,32 @@ try {
         }
       },
     );
+
+    await step("typing presence: composing and paused reach the socket at the canonical JID (studio.12)", async () => {
+      const typedJid = `${BRAZIL_TYPED}@s.whatsapp.net`;
+      const accountJid = `${BRAZIL_ACCOUNT}@s.whatsapp.net`;
+      agents.messaging.store.addAllowedSender(connectionId(agents), {
+        id: BRAZIL_TYPED,
+        kind: "contact",
+        name: "Bia",
+      });
+      try {
+        const before = phone.presence.length;
+        await Effect.runPromise(agents.messaging.presence(connectionId(agents), typedJid, "composing"));
+        await Effect.runPromise(agents.messaging.presence(connectionId(agents), typedJid, "paused"));
+        assert.deepEqual(
+          phone.presence.slice(before),
+          [
+            { type: "composing", jid: accountJid },
+            { type: "paused", jid: accountJid },
+          ],
+          "Presence did not reach the socket at the canonical JID.",
+        );
+        return { typedJid, accountJid };
+      } finally {
+        agents.messaging.store.removeAllowedSender(connectionId(agents), BRAZIL_TYPED);
+      }
+    });
 
     await step(
       "group replies: a reply to an agent's post from yesterday starts work, a reply to the owner's message does not (#15921)",

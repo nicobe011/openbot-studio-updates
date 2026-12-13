@@ -5,6 +5,12 @@ import type { WaFollowupWake, WaSendJob } from "../backend/whatsapp-agent-mode/w
 
 export type WaAgentModePostResult = { posted: true } | { failure: MessagingPostFailure; code?: string; error?: string };
 
+export type WaAgentModePresence = (
+  connectionId: string,
+  placeId: string,
+  state: "composing" | "paused",
+) => Effect.Effect<void>;
+
 export type WaAgentModePost = (
   connectionId: string,
   placeId: string,
@@ -67,15 +73,42 @@ export type WaFollowupWakeResult = "queued" | "duplicate" | "busy";
 export function createWaAgentModeDispatcher(options: {
   store: WaAgentModeStore;
   post: WaAgentModePost;
+  presence?: WaAgentModePresence;
   warn: (message: string, detail: Record<string, unknown>) => void;
   /** Wakes the specialist in the contact conversation for a no-text follow-up. */
   wake?: (wake: WaFollowupWake) => Promise<WaFollowupWakeResult>;
   notifyApproval?: (job: WaSendJob, contactName: string) => void;
+  now?: () => number;
 }): WaAgentModeDispatcher {
-  const { store, post, warn, wake, notifyApproval } = options;
+  const { store, post, presence, warn, wake, notifyApproval } = options;
+  const now = options.now ?? Date.now;
   const notifiedApprovals = new Set<string>();
   let timer: ReturnType<typeof setInterval> | null = null;
   let running = false;
+
+  async function paused(job: WaSendJob, placeId: string): Promise<void> {
+    if (!presence || job.typingSeconds <= 0) return;
+    try {
+      await Effect.runPromise(presence(job.connectionId, placeId, "paused"));
+    } catch {
+      return;
+    }
+  }
+
+  async function composing(): Promise<void> {
+    if (!presence) return;
+    const at = now();
+    for (const job of store.listJobs({ status: "queued", limit: 200 })) {
+      if (job.typingSeconds <= 0) continue;
+      const due = Date.parse(job.notBefore);
+      if (at < due - job.typingSeconds * 1000 || at >= due) continue;
+      try {
+        const contact = store.contact(job.contactId);
+        const placeId = contact.jid ?? `${contact.phone}@s.whatsapp.net`;
+        await Effect.runPromise(presence(job.connectionId, placeId, "composing"));
+      } catch {}
+    }
+  }
 
   async function deliver(job: WaSendJob): Promise<void> {
     let contact: ReturnType<WaAgentModeStore["contact"]>;
@@ -90,6 +123,7 @@ export function createWaAgentModeDispatcher(options: {
     try {
       result = await Effect.runPromise(post(job.connectionId, placeId, job.body));
     } catch (error) {
+      await paused(job, placeId);
       const code = failureCode(error);
       if (code !== null && WA_DEFINITIVE_POST_FAILURES.has(code)) {
         store.completeJob(job.jobId, "failed", code);
@@ -102,6 +136,7 @@ export function createWaAgentModeDispatcher(options: {
       store.completeJob(job.jobId, "uncertain", error instanceof Error ? error.message : "post_failed_unknown");
       return;
     }
+    await paused(job, placeId);
     if ("posted" in result) {
       store.completeJob(job.jobId, "sent");
       return;
@@ -172,6 +207,7 @@ export function createWaAgentModeDispatcher(options: {
           notifyApproval(job, contactName);
         }
       }
+      await composing();
       store.processRunningCampaigns(CLAIM_LIMIT);
       for (const job of store.claimDueJobs(CLAIM_LIMIT)) await deliver(job);
     } catch (error) {

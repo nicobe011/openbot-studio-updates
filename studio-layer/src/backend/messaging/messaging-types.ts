@@ -204,6 +204,7 @@ export interface MessagingAdapter {
   mention(userId: string): string;
   joinPublicPlaces?(): Effect.Effect<void, MessagingAdapterError>;
   joinPlace?(platformChannelId: string): Effect.Effect<void, MessagingAdapterError>;
+  presence?(placeId: string, state: "composing" | "paused"): Effect.Effect<void, MessagingAdapterError>;
 }
 
 export interface TransportSink {

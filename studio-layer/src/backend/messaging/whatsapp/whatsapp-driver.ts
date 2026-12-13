@@ -452,6 +452,13 @@ class WhatsAppAdapter implements MessagingAdapter {
     return userId ? { userId, threadKey: WHATSAPP_DIRECT_THREAD } : null;
   }
 
+  presence(placeId: string, state: "composing" | "paused"): Effect.Effect<void, MessagingAdapterError> {
+    return this.#checkPlace(placeId).pipe(
+      Effect.flatMap(() => this.#session().presence(this.#canonicalJid(placeId), state)),
+      Effect.catch(() => Effect.void),
+    );
+  }
+
   mention(userId: string): string {
     return /^[0-9]+$/u.test(userId) ? `@${userId}` : userId;
   }

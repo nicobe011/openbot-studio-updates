@@ -2785,6 +2785,36 @@ try {
     );
 
     await step(
+      "canonical JID: dispatch to a typed Brazilian number sends to the form WhatsApp has (studio.11)",
+      async () => {
+        const typedJid = `${BRAZIL_TYPED}@s.whatsapp.net`;
+        const accountJid = `${BRAZIL_ACCOUNT}@s.whatsapp.net`;
+        agents.messaging.store.addAllowedSender(connectionId(agents), {
+          id: BRAZIL_TYPED,
+          kind: "contact",
+          name: "Bia",
+        });
+        try {
+          const result = await Effect.runPromise(
+            agents.messaging.deliver(connectionId(agents), typedJid, "STUDIO11-CANONICAL"),
+          );
+          assert.ok("posted" in result && result.posted, "The canonical dispatch was not posted.");
+          assert.ok(
+            phone.textsTo(accountJid).includes("STUDIO11-CANONICAL"),
+            "The socket did not get the dispatch at the canonical JID.",
+          );
+          assert.ok(
+            !phone.textsTo(typedJid).includes("STUDIO11-CANONICAL"),
+            "The dispatch went to the typed form WhatsApp does not have.",
+          );
+          return { typedJid, accountJid };
+        } finally {
+          agents.messaging.store.removeAllowedSender(connectionId(agents), BRAZIL_TYPED);
+        }
+      },
+    );
+
+    await step(
       "group replies: a reply to an agent's post from yesterday starts work, a reply to the owner's message does not (#15921)",
       async () => {
         const handle = runtime.get(credentials.get(connectionId(agents))?.storeId ?? "");

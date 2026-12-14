@@ -884,6 +884,7 @@ export class MessagingThreads {
             mode: waOwner.mode,
             effectiveMode: waOwner.mode,
             optInStatus: null,
+            ownerAuthorized: false,
             paused: false,
             summary: null,
             memories: [],

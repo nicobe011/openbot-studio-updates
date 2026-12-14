@@ -14,6 +14,23 @@ export function waEffectiveMode(
 export const WA_OPT_IN_STATUSES = ["unknown", "granted", "denied", "opted_out"] as const;
 export type WaOptInStatus = (typeof WA_OPT_IN_STATUSES)[number];
 
+export const WA_AUTHORIZATION_SOURCES = ["owner_approval", "approved_list", "contact_initiated"] as const;
+export type WaAuthorizationSource = (typeof WA_AUTHORIZATION_SOURCES)[number];
+
+export interface WaOwnerAuthorization {
+  source: WaAuthorizationSource | string;
+  detail?: string | null;
+}
+
+export function waOwnerAuthorized(contact: Pick<WaContact, "ownerAuthorizedAt">): boolean {
+  return contact.ownerAuthorizedAt !== null;
+}
+
+export function waCanApproach(contact: WaContact): boolean {
+  if (contact.blocked || contact.optInStatus === "opted_out" || contact.optInStatus === "denied") return false;
+  return contact.optInStatus === "granted" || waOwnerAuthorized(contact);
+}
+
 export const WA_SEND_JOB_STATUSES = [
   "awaiting_approval",
   "queued",
@@ -116,6 +133,8 @@ export interface WaContact {
   paused: boolean;
   optInStatus: WaOptInStatus;
   optInSource: string | null;
+  ownerAuthorizedAt: string | null;
+  ownerAuthorizationSource: string | null;
   optOutAt: string | null;
   blocked: boolean;
   tags: string[];
@@ -143,6 +162,7 @@ export interface WaContactInput {
   stageId?: string | null;
   optInStatus?: WaOptInStatus;
   optInSource?: string | null;
+  ownerAuthorization?: WaOwnerAuthorization | null;
   tags?: string[];
   source?: WaContactSource;
   prospect?: boolean;

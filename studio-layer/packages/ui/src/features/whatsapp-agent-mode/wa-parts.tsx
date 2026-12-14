@@ -3,7 +3,15 @@ import type { AppTextKey, AppTranslate } from "@openbot/i18n";
 import { Badge, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@openbot/ui";
 import { createSignal, createUniqueId, onCleanup } from "solid-js";
 import { useText } from "../../text";
-import type { WaCampaignStatus, WaJobStatus, WaMemoryKind, WaMode, WaOptInStatus, WaPipelineKind } from "./wa-model";
+import type {
+  WaCampaignStatus,
+  WaContact,
+  WaJobStatus,
+  WaMemoryKind,
+  WaMode,
+  WaOptInStatus,
+  WaPipelineKind,
+} from "./wa-model";
 
 export const WA_MODE_KEY = {
   automatic: "crm.wa.mode.automatic",
@@ -17,6 +25,18 @@ export const WA_OPT_IN_KEY = {
   denied: "crm.wa.optIn.denied",
   opted_out: "crm.wa.optIn.optedOut",
 } as const satisfies Record<WaOptInStatus, AppTextKey>;
+
+export function waConsentKey(contact: Pick<WaContact, "optInStatus" | "ownerAuthorizedAt">): AppTextKey {
+  if (contact.optInStatus === "opted_out") return "crm.wa.optIn.optedOut";
+  if (contact.optInStatus === "denied") return "crm.wa.optIn.denied";
+  if (contact.optInStatus === "granted") return "crm.wa.optIn.granted";
+  if (contact.ownerAuthorizedAt) return "crm.wa.optIn.ownerAuthorized";
+  return "crm.wa.optIn.unknown";
+}
+
+export function waOwnerAuthorized(contact: Pick<WaContact, "ownerAuthorizedAt">): boolean {
+  return Boolean(contact.ownerAuthorizedAt);
+}
 
 export const WA_JOB_KEY = {
   awaiting_approval: "crm.wa.job.awaitingApproval",

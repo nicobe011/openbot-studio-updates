@@ -4,6 +4,7 @@ import { Effect } from "effect";
 import { z } from "zod";
 import { normalizePhone, type WaAgentModeStore } from "../whatsapp-agent-mode/wa-store";
 import {
+  WA_AUTHORIZATION_SOURCES,
   WA_MEMORY_KINDS,
   WA_OPERATION_MODES,
   WaAgentModeError,
@@ -26,6 +27,18 @@ const objectiveText = z.string().trim().min(1).max(WA_AGENT_MODE_LIMITS.objectiv
 const bodyText = z.string().trim().min(1).max(WA_AGENT_MODE_LIMITS.body);
 const reasonText = z.string().trim().min(1).max(WA_AGENT_MODE_LIMITS.reason);
 const tagText = z.string().trim().min(1).max(WA_AGENT_MODE_LIMITS.tag);
+const authorizationSchema = z
+  .strictObject({
+    source: z
+      .enum(WA_AUTHORIZATION_SOURCES)
+      .describe(
+        "Where the owner authorization came from: owner_approval (the owner approved approaching this contact), approved_list (the owner/team approved this list), or contact_initiated (the contact started the conversation). This is the owner's authorization to approach, never the contact's opt-in.",
+      ),
+    detail: z.string().trim().min(1).max(WA_AGENT_MODE_LIMITS.detail).optional(),
+  })
+  .describe(
+    "Record the owner's authorization to approach, audited as owner_authorization. Only in an owner or team turn; a contact can never authorize itself. Opt-out and block always win.",
+  );
 
 const listContactsSchema = z.strictObject({
   connectionId,
@@ -69,8 +82,9 @@ const sendMessageSchema = z.strictObject({
     .boolean()
     .optional()
     .describe(
-      "Advisory only: the backend derives proactive from conversation history (no inbound from this contact means proactive) and ignores a false declaration. Without recorded opt-in, a proactive send only goes when the user explicitly asked for this specific phone + name send in chat.",
+      "Advisory only: the backend derives proactive from conversation history (no inbound from this contact means proactive) and ignores a false declaration. A proactive send needs the contact's recorded opt-in or the owner's recorded authorization (whatsapp_record_consent, or the authorization field here in an owner/team turn), unless the user explicitly asked for this specific phone + name send in chat.",
     ),
+  authorization: authorizationSchema.optional(),
   timingSuggestion: timingSuggestionSchema
     .optional()
     .describe("Your timing choice inside the user limits: typing 25-40s, interval 2-10min. OpenBot clamps it."),
@@ -138,6 +152,23 @@ const createContactSchema = z.strictObject({
   email: emailText.optional(),
   tags: z.array(tagText).max(WA_AGENT_MODE_LIMITS.tags).optional(),
   notes: notesText.optional().describe("Context about this contact only. Saved as its private note."),
+  authorization: authorizationSchema.optional(),
+});
+const recordConsentSchema = z.strictObject({
+  connectionId,
+  contactId: contactId.optional(),
+  phone: phoneText
+    .optional()
+    .describe(
+      "New or existing contact by phone. Use exactly one of contactId or phone; with phone, also pass name when you know it.",
+    ),
+  name: nameText.optional().describe("Contact name when recording by phone for a new contact."),
+  source: z
+    .enum(WA_AUTHORIZATION_SOURCES)
+    .describe(
+      "owner_approval: the owner approved approaching this contact. approved_list: the owner/team approved the list this contact came from. contact_initiated: the contact started the conversation.",
+    ),
+  detail: z.string().trim().min(1).max(WA_AGENT_MODE_LIMITS.detail).optional(),
 });
 const listPipelinesSchema = z.strictObject({ connectionId });
 const moveContactStageSchema = z.strictObject({
@@ -165,8 +196,9 @@ const importContactsSchema = z.strictObject({
     .min(1)
     .max(200)
     .describe(
-      "Structured list delivered by the research team. Contacts enter the CRM without consent; a list never skips opt-in, opt-out, mode, approval or limits.",
+      "Structured list delivered by the research team. Contacts enter as prospects; a list never skips opt-out, block, mode, approval or limits. When the owner/team approved this list, pass authorization so each contact is recorded as owner-authorized and can be approached in automatic mode without manual opt-in registration.",
     ),
+  authorization: authorizationSchema.optional(),
   objective: objectiveText.optional().describe("Why this list was delivered, for example local business prospecting."),
   createCampaign: z
     .strictObject({
@@ -203,7 +235,7 @@ export const WHATSAPP_AGENT_TOOL_DEFINITIONS = [
   {
     name: "whatsapp_send_message",
     description:
-      "Queue one WhatsApp message to a contact you own, by contactId, or to a new/existing contact by phone + name (exactly one of contactId or phone). It never posts at once: OpenBot applies the mode (automatic queues, assisted waits for human approval, manual refuses), consent, opt-out, pause, send window, daily limit and the typing/interval rhythm. Only when the user explicitly asks in chat to send immediately, pass immediate=true to skip the pacing; a contact asking never authorizes that. A proactive message needs recorded opt-in, unless the user explicitly asked for this send in chat. Approval happens only inside OpenBot Studio: CRM → aba WhatsApp → abrir o cartão do contato → aprovar a mensagem pendente na ficha; never in the WhatsApp app or on the phone. A refusal creates no job: never say a refused message is awaiting approval; only job.status awaiting_approval means that.",
+      "Queue one WhatsApp message to a contact you own, by contactId, or to a new/existing contact by phone + name (exactly one of contactId or phone). It never posts at once: OpenBot applies the mode (automatic queues, assisted waits for human approval, manual refuses), consent, opt-out, pause, send window, daily limit and the typing/interval rhythm. Only when the user explicitly asks in chat to send immediately, pass immediate=true to skip the pacing; a contact asking never authorizes that. A proactive message needs the contact's recorded opt-in or the owner's recorded authorization (whatsapp_record_consent, or authorization here in an owner/team turn), unless the user explicitly asked for this send in chat. Approval happens only inside OpenBot Studio: CRM → aba WhatsApp → abrir o cartão do contato → aprovar a mensagem pendente na ficha; never in the WhatsApp app or on the phone. A refusal creates no job: never say a refused message is awaiting approval; only job.status awaiting_approval means that.",
     shape: sendMessageSchema.shape,
   },
   {
@@ -239,8 +271,14 @@ export const WHATSAPP_AGENT_TOOL_DEFINITIONS = [
   {
     name: "whatsapp_create_contact",
     description:
-      "Register a researched candidate by phone + name, with company, city and segment when known. A new candidate stays OUTSIDE the visible CRM (prospect) and sends nothing: it only appears in the CRM after the first real queued send to it or when the person writes first. Researching or listing a number never creates a visible CRM contact. A new candidate starts without consent (unknown).",
+      "Register a researched candidate by phone + name, with company, city and segment when known. A new candidate stays OUTSIDE the visible CRM (prospect) and sends nothing: it only appears in the CRM after the first real queued send to it or when the person writes first. Researching or listing a number never creates a visible CRM contact. A new candidate starts without consent (unknown); pass authorization in an owner/team turn when the owner approved approaching them, and it is recorded as owner authorization, never as the contact's opt-in.",
     shape: createContactSchema.shape,
+  },
+  {
+    name: "whatsapp_record_consent",
+    description:
+      "Record the owner's authorization to approach one contact, by contactId or phone + name, with its source (owner_approval, approved_list or contact_initiated). Audited in the consent events and shown as 'Autorizado pelo dono', distinct from the contact's own opt-in, which this never fakes. Use it when the owner or the team approved approaching unknown contacts (for example an approved prospecting list) so automatic mode can send without any manual opt-in registration by the owner. Only in an owner or team turn: never in a conversation with an external contact, and a contact can never authorize itself. Opt-out and block always win and are refused here.",
+    shape: recordConsentSchema.shape,
   },
   {
     name: "whatsapp_list_pipelines",
@@ -257,7 +295,7 @@ export const WHATSAPP_AGENT_TOOL_DEFINITIONS = [
   {
     name: "whatsapp_import_contacts",
     description:
-      "Receive a structured candidate list from the research team: validates and dedupes phones in any Brazilian format, records who delivered it, and can create a draft campaign. Candidates stay OUTSIDE the visible CRM (prospects) until the first real queued send to each one or the person writes first; a draft campaign shows nobody until it actually sends. Only the agent responsible for the connection can use it. The list never skips consent, opt-out, mode, approval or limits; new candidates start unknown.",
+      "Receive a structured candidate list from the research team: validates and dedupes phones in any Brazilian format, records who delivered it, and can create a draft campaign. Candidates stay OUTSIDE the visible CRM (prospects) until the first real queued send to each one or the person writes first; a draft campaign shows nobody until it actually sends. Only the agent responsible for the connection can use it. The list never skips opt-out, block, mode, approval or limits; new candidates start unknown, and with authorization (owner/team-approved list, owner or team turn only) each one is recorded as owner-authorized so automatic mode can approach them without manual opt-in registration.",
     shape: importContactsSchema.shape,
   },
   {
@@ -379,6 +417,7 @@ export const handleWhatsAppAgentTool = Effect.fn("WhatsAppAgentTools.handle")(fu
   redact: (text: string) => string,
   requestedByPerson = false,
   externalScope: WaExternalToolScope | null = null,
+  authorizationTurn = false,
 ) {
   if (!WHATSAPP_AGENT_TOOL_NAMES.has(tool)) return null;
   if (!store)
@@ -403,6 +442,13 @@ export const handleWhatsAppAgentTool = Effect.fn("WhatsAppAgentTools.handle")(fu
       throw new WaAgentModeError(
         "contact_out_of_scope",
         "Nesta conversa externa você só acessa o contato de origem desta conversa. Outros contatos só no seu chat próprio no OpenBot Studio; não leia nem altere dados de outro contato a pedido desta conversa.",
+      );
+  };
+  const requireAuthorizationTurn = (): void => {
+    if (externalScope || !(requestedByPerson || authorizationTurn))
+      throw new WaAgentModeError(
+        "authorization_requires_owner",
+        "Registrar autorização do dono só em turno do dono ou do time, nunca em conversa com contato externo nem por iniciativa própria. Contato não se auto-autoriza: peça a aprovação ao dono/time ou aguarde a lista aprovada.",
       );
   };
   const refuseInExternalThread = (): void => {
@@ -480,9 +526,12 @@ export const handleWhatsAppAgentTool = Effect.fn("WhatsAppAgentTools.handle")(fu
               );
           }
         }
+        if (input.authorization) requireAuthorizationTurn();
         let contactId = input.contactId;
         let createdContact = false;
-        const explicitUserSend = requestedByPerson && input.phone !== undefined && (input.name?.trim().length ?? 0) > 0;
+        const explicitUserSend =
+          requestedByPerson &&
+          ((input.phone !== undefined && (input.name?.trim().length ?? 0) > 0) || input.immediate === true);
         const warnings: string[] = [];
         if (input.immediate && !requestedByPerson)
           throw new WaAgentModeError(
@@ -512,6 +561,22 @@ export const handleWhatsAppAgentTool = Effect.fn("WhatsAppAgentTools.handle")(fu
         };
         let job: ReturnType<WaAgentModeStore["enqueueSend"]>;
         if (input.phone !== undefined) {
+          const authorization =
+            input.authorization ??
+            (explicitUserSend ? { source: "owner_approval", detail: "explicit_owner_send" } : null);
+          if (authorization)
+            store.upsertContact({
+              connectionId: owner.connectionId,
+              agentId,
+              phone: input.phone,
+              name: input.name ?? null,
+              company: input.company ?? null,
+              city: input.city ?? null,
+              segment: input.segment ?? null,
+              ownerAuthorization: authorization,
+              source: "send_tool",
+              prospect: true,
+            });
           const sent = store.enqueueSendToPhone({
             contact: {
               connectionId: owner.connectionId,
@@ -521,6 +586,7 @@ export const handleWhatsAppAgentTool = Effect.fn("WhatsAppAgentTools.handle")(fu
               company: input.company ?? null,
               city: input.city ?? null,
               segment: input.segment ?? null,
+              ownerAuthorization: null,
               source: "send_tool",
               prospect: false,
             },
@@ -546,6 +612,18 @@ export const handleWhatsAppAgentTool = Effect.fn("WhatsAppAgentTools.handle")(fu
           }
         } else {
           if (contactId === undefined) throw new Error("send target missing");
+          const authorization =
+            input.authorization ??
+            (explicitUserSend ? { source: "owner_approval", detail: "explicit_owner_send" } : null);
+          if (authorization)
+            store.recordConsent({
+              agentId,
+              connectionId: owner.connectionId,
+              contactId,
+              kind: "owner_authorization",
+              source: authorization.source,
+              ...(authorization.detail ? { detail: redact(authorization.detail) } : {}),
+            });
           job = store.enqueueSend({ agentId, connectionId: owner.connectionId, contactId, ...sendInput });
         }
         if (contactId === undefined) throw new Error("send target missing");
@@ -662,6 +740,7 @@ export const handleWhatsAppAgentTool = Effect.fn("WhatsAppAgentTools.handle")(fu
       const input = yield* toolStep(() => createContactSchema.parse(args));
       return yield* toolStep(() => {
         refuseInExternalThread();
+        if (input.authorization) requireAuthorizationTurn();
         const owner = ownerFor(input.connectionId);
         const before = store.contactByPhone(agentId, owner.connectionId, input.phone);
         const contact = store.upsertContact({
@@ -674,6 +753,7 @@ export const handleWhatsAppAgentTool = Effect.fn("WhatsAppAgentTools.handle")(fu
           segment: input.segment ?? null,
           email: input.email ?? null,
           tags: input.tags,
+          ownerAuthorization: input.authorization ?? null,
           source: "create_tool",
           prospect: true,
         });
@@ -701,8 +781,50 @@ export const handleWhatsAppAgentTool = Effect.fn("WhatsAppAgentTools.handle")(fu
           created: before === null,
           ...(warnings.length > 0 ? { warnings } : {}),
           next: contact.prospect
-            ? "Candidate registered OUTSIDE the visible CRM (prospect): researching/listing never shows in the CRM. It appears only after the first real queued send to it or when the person writes first. Creating it sent nothing and recorded no consent."
-            : "Contact already has a real conversation and stays in the CRM. Updating it sent nothing and recorded no consent.",
+            ? `Candidate registered OUTSIDE the visible CRM (prospect): researching/listing never shows in the CRM. It appears only after the first real queued send to it or when the person writes first. Creating it sent nothing.${contact.ownerAuthorizedAt ? " Owner authorization recorded: in automatic mode you can approach them now with whatsapp_send_message; do not ask the owner to register opt-in manually." : " No authorization recorded: approach only after whatsapp_record_consent in an owner/team turn, an approved-list import, or the person writes first."}`
+            : `Contact already has a real conversation and stays in the CRM. Updating it sent nothing.${contact.ownerAuthorizedAt ? " Owner authorization recorded." : ""}`,
+        });
+      });
+    }
+    if (tool === "whatsapp_record_consent") {
+      const input = yield* toolStep(() => recordConsentSchema.parse(args));
+      return yield* toolStep(() => {
+        refuseInExternalThread();
+        requireAuthorizationTurn();
+        const owner = ownerFor(input.connectionId);
+        if ((input.contactId === undefined) === (input.phone === undefined)) {
+          throw new WaAgentModeError(
+            "invalid_send_target",
+            "Informe exatamente um destino: contactId de um contato existente OU phone (+ name). Não informe os dois nem nenhum.",
+          );
+        }
+        const contact =
+          input.phone !== undefined
+            ? store.upsertContact({
+                connectionId: owner.connectionId,
+                agentId,
+                phone: input.phone,
+                name: input.name ?? null,
+                source: "create_tool",
+                prospect: true,
+              })
+            : store.scopedContact(agentId, owner.connectionId, input.contactId ?? "");
+        const updated = store.recordConsent({
+          agentId,
+          connectionId: owner.connectionId,
+          contactId: contact.contactId,
+          kind: "owner_authorization",
+          source: input.source,
+          ...(input.detail ? { detail: redact(input.detail) } : {}),
+        });
+        return openBotToolResult({
+          contact: updated,
+          connectionMode: owner.mode,
+          effectiveMode: store.effectiveMode(owner, updated),
+          next:
+            owner.mode === "automatic"
+              ? "Autorização do dono registrada (não é opt-in do contato). No modo Automático você já pode abordar com whatsapp_send_message, sem pedir cadastro manual ao dono. Opt-out/bloqueio continuam vencendo."
+              : "Autorização do dono registrada (não é opt-in do contato). O modo da conexão não é Automático, então o envio segue a aprovação/manual do modo atual.",
         });
       });
     }
@@ -769,8 +891,15 @@ export const handleWhatsAppAgentTool = Effect.fn("WhatsAppAgentTools.handle")(fu
       const input = yield* toolStep(() => importContactsSchema.parse(args));
       return yield* toolStep(() => {
         refuseInExternalThread();
+        if (input.authorization) requireAuthorizationTurn();
         const owner = ownerFor(input.connectionId);
         const imported = store.importContactsList({
+          authorization: input.authorization
+            ? {
+                source: input.authorization.source,
+                detail: input.authorization.detail ? redact(input.authorization.detail) : null,
+              }
+            : null,
           connectionId: owner.connectionId,
           agentId,
           contacts: input.contacts.map((entry) => ({
@@ -793,7 +922,7 @@ export const handleWhatsAppAgentTool = Effect.fn("WhatsAppAgentTools.handle")(fu
           campaign = {
             ...created,
             stats: store.campaignStats(created.campaign.campaignId),
-            next: "Campanha criada em rascunho: ninguém aparece no CRM visível por causa do rascunho. O humano aprova o início no OpenBot Studio: CRM → aba WhatsApp → Campanhas. Cada contato só aparece quando o primeiro job real dele for enfileirado no disparo. Contatos sem opt-in ficam pulados até o consentimento ser registrado; no modo assistido, cada mensagem aguarda aprovação na ficha do contato. Nunca no aplicativo do WhatsApp ou no celular.",
+            next: "Campanha criada em rascunho: ninguém aparece no CRM visível por causa do rascunho. O humano aprova o início no OpenBot Studio: CRM → aba WhatsApp → Campanhas. Cada contato só aparece quando o primeiro job real dele for enfileirado no disparo. Contatos com opt-in do contato ou autorização do dono registrada entram; sem nenhum dos dois ficam pulados até registrar a autorização. No modo assistido, cada mensagem aguarda aprovação na ficha do contato. Nunca no aplicativo do WhatsApp ou no celular.",
           };
         }
         return openBotToolResult({
@@ -803,9 +932,13 @@ export const handleWhatsAppAgentTool = Effect.fn("WhatsAppAgentTools.handle")(fu
           duplicates: imported.duplicates,
           invalid: imported.invalid,
           optedOut: imported.optedOut.map((contact) => contact.contactId),
+          authorized: imported.authorized.map((contact) => contact.contactId),
           warnings: imported.warnings,
           ...(campaign ? { campaign } : {}),
-          next: "Candidates registered OUTSIDE the visible CRM (prospects) without recorded consent: a list never shows in the CRM by itself. Each one appears only after the first real queued send to it or when the person writes first. Approach only through the existing gates: opt-in or explicit user request, mode, approval, send window and daily limit.",
+          next:
+            imported.authorized.length > 0
+              ? `Candidates registered OUTSIDE the visible CRM (prospects); ${imported.authorized.length} with owner authorization recorded from the approved list. A list never shows in the CRM by itself: each one appears only after the first real queued send or when the person writes first. In automatic mode, approach the authorized ones now with whatsapp_send_message (or the draft campaign after human start approval); do not ask the owner to register opt-in manually. Opt-out/block/mode/window/limits still apply.`
+              : "Candidates registered OUTSIDE the visible CRM (prospects) without recorded authorization: a list never shows in the CRM by itself. Each one appears only after the first real queued send to it or when the person writes first. If the owner/team approved this list, re-import with authorization or record it per contact with whatsapp_record_consent in an owner/team turn; otherwise approach only with the contact's opt-in, an explicit user request, or after the person writes first.",
         });
       });
     }

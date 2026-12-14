@@ -69,14 +69,16 @@ import {
   WA_PIPELINE_KIND_KEY,
   WaSelect,
   WaWaitingBadge,
+  waConsentKey,
   waInitials,
+  waOwnerAuthorized,
   waTooLong,
 } from "./wa-parts";
 
 type WaView = "table" | "board" | "campaigns";
 type WaDialogKind = "pipeline" | "stage" | "campaign" | "import" | "contact";
-type StatusFilter = "all" | (typeof WA_OPT_IN_STATUSES)[number] | "paused" | "blocked";
-const STATUS_FILTERS: StatusFilter[] = ["all", ...WA_OPT_IN_STATUSES, "paused", "blocked"];
+type StatusFilter = "all" | (typeof WA_OPT_IN_STATUSES)[number] | "owner_authorized" | "paused" | "blocked";
+const STATUS_FILTERS: StatusFilter[] = ["all", ...WA_OPT_IN_STATUSES, "owner_authorized", "paused", "blocked"];
 const WA_RECIPIENT_STATUS_KEY: Record<string, import("@openbot/i18n").AppTextKey> = {
   pending: "crm.wa.campaign.recipientPending",
   skipped: "crm.wa.campaign.recipientSkipped",
@@ -318,12 +320,14 @@ export function WhatsAppCrmBoard(props: {
     return data.contacts.filter((contact) => {
       if (filters.connectionId !== ALL && contact.connectionId !== filters.connectionId) return false;
       if (filters.agentId !== ALL && contact.agentId !== filters.agentId) return false;
+      if (filters.status === "owner_authorized" && !waOwnerAuthorized(contact)) return false;
       if (filters.status === "paused" && !contact.paused) return false;
       if (filters.status === "blocked" && !contact.blocked) return false;
       if (
         filters.status !== "all" &&
         filters.status !== "paused" &&
         filters.status !== "blocked" &&
+        filters.status !== "owner_authorized" &&
         contact.optInStatus !== filters.status
       )
         return false;
@@ -396,20 +400,24 @@ export function WhatsAppCrmBoard(props: {
   const stageName = (contact: WaContact) =>
     data.pipelines.flatMap((entry) => entry.stages).find((stage) => stage.stageId === contact.stageId)?.name ??
     t("crm.wa.board.noStage");
+  const ownerOf = (contact: WaContact) => data.owners.find((entry) => entry.connectionId === contact.connectionId);
   const effectiveModeOf = (contact: WaContact) => {
-    const owner = data.owners.find((entry) => entry.connectionId === contact.connectionId);
-    return waEffectiveMode(owner?.mode ?? "automatic", contact.modeOverride);
+    const owner = ownerOf(contact);
+    return owner ? waEffectiveMode(owner.mode, contact.modeOverride) : null;
   };
   const optBadge = (contact: WaContact) => (
-    <Badge variant={contact.optInStatus === "granted" ? "secondary" : "outline"}>
-      {t(WA_OPT_IN_KEY[contact.optInStatus])}
+    <Badge variant={contact.optInStatus === "granted" || waOwnerAuthorized(contact) ? "secondary" : "outline"}>
+      {t(waConsentKey(contact))}
     </Badge>
   );
-  const modeBadge = (contact: WaContact) => (
-    <Badge variant={effectiveModeOf(contact) === "manual" ? "destructive" : "outline"}>
-      {t(WA_MODE_KEY[effectiveModeOf(contact)])}
-    </Badge>
-  );
+  const modeBadge = (contact: WaContact) => {
+    const mode = effectiveModeOf(contact);
+    return (
+      <Badge variant={mode === "manual" ? "destructive" : "outline"}>
+        {mode ? t(WA_MODE_KEY[mode]) : t("crm.wa.mode.unknown")}
+      </Badge>
+    );
+  };
   const statusOf = (contact: WaContact): { label: string; variant: "secondary" | "outline" | "destructive" } => {
     if (contact.blocked) return { label: t("crm.wa.contact.blocked"), variant: "destructive" };
     if (contact.optInStatus === "opted_out") return { label: t("crm.wa.optIn.optedOut"), variant: "destructive" };
@@ -1003,7 +1011,9 @@ export function WhatsAppCrmBoard(props: {
                 ? t("crm.wa.contact.paused")
                 : value === "blocked"
                   ? t("crm.wa.contact.blocked")
-                  : t(WA_OPT_IN_KEY[value])
+                  : value === "owner_authorized"
+                    ? t("crm.wa.optIn.ownerAuthorized")
+                    : t(WA_OPT_IN_KEY[value])
           }
           onChange={(value) =>
             setFilters((draft) => {
@@ -1586,6 +1596,7 @@ function ContactDialog(
     city: "",
     segment: "",
     optInSource: "",
+    ownerAuthorized: false,
     stageId: firstStageId(
       untrack(() => props.pipelines),
       scope.pipelineId,
@@ -1626,6 +1637,7 @@ function ContactDialog(
           stageId: form.stageId === NONE ? null : form.stageId,
           optInStatus: form.optInSource.trim() ? "granted" : "unknown",
           optInSource: form.optInSource.trim() || null,
+          ownerAuthorizationSource: form.ownerAuthorized ? "owner_approval" : null,
         })
       }
     >
@@ -1711,6 +1723,18 @@ function ContactDialog(
           }
         />
       </Field>
+      <label class="wa-pick-row" for="wa-contact-owner-authorized">
+        <Checkbox
+          id="wa-contact-owner-authorized"
+          checked={form.ownerAuthorized}
+          onChange={(event) =>
+            setForm((draft) => {
+              draft.ownerAuthorized = event.currentTarget.checked;
+            })
+          }
+        />
+        <span>{t("crm.wa.contact.ownerAuthorize")}</span>
+      </label>
       <PipelineField
         pipelines={props.pipelines}
         pipelineId={form.pipelineId}
@@ -1747,6 +1771,7 @@ function ImportDialog(
     ...scope,
     csv: "",
     optInSource: "",
+    ownerAuthorized: false,
     stageId: firstStageId(
       untrack(() => props.pipelines),
       scope.pipelineId,
@@ -1796,6 +1821,7 @@ function ImportDialog(
             agentId: form.agentId,
             csv: form.csv,
             optInSource: form.optInSource.trim() || null,
+            ownerAuthorizationSource: form.ownerAuthorized ? "approved_list" : null,
             pipelineId: form.pipelineId === NONE ? null : form.pipelineId,
             stageId: form.stageId === NONE ? null : form.stageId,
           })
@@ -1830,6 +1856,21 @@ function ImportDialog(
           }
         />
       </Field>
+      <label class="wa-pick-row" for="wa-import-owner-authorized">
+        <Checkbox
+          id="wa-import-owner-authorized"
+          checked={form.ownerAuthorized}
+          onChange={(event) =>
+            setForm((draft) => {
+              draft.ownerAuthorized = event.currentTarget.checked;
+            })
+          }
+        />
+        <span>
+          {t("crm.wa.import.ownerAuthorized")}
+          <span class="wa-muted"> {t("crm.wa.import.ownerAuthorizedHelp")}</span>
+        </span>
+      </label>
       <PipelineField
         pipelines={props.pipelines}
         pipelineId={form.pipelineId}
@@ -1921,7 +1962,9 @@ function CampaignDialog(
         contact.connectionId === form.connectionId &&
         contact.agentId === form.agentId &&
         form.agentId !== "" &&
-        contact.optInStatus === "granted" &&
+        (contact.optInStatus === "granted" || waOwnerAuthorized(contact)) &&
+        contact.optInStatus !== "opted_out" &&
+        contact.optInStatus !== "denied" &&
         !contact.blocked,
     ),
   );

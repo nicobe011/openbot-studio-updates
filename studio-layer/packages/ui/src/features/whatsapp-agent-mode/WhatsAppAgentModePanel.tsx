@@ -224,6 +224,11 @@ export function WhatsAppAgentModeForm(props: {
   const [creating, setCreating] = createSignal(false);
   const [specialistError, setSpecialistError] = createSignal<string | null>(null);
   const [autoEnsuredFor, setAutoEnsuredFor] = createSignal<string | null>(null);
+  const [syncedForm, setSyncedForm] = createSignal<string | null>(null);
+  const syncForm = (next: ModeForm) => {
+    setForm((draft) => Object.assign(draft, next));
+    setSyncedForm(JSON.stringify(next));
+  };
   const [pickedConnectionId, setPickedConnectionId] = createSignal<string | null>(null);
 
   const ownerOf = (connectionId: string) => props.setup.owners.find((owner) => owner.connectionId === connectionId);
@@ -236,7 +241,7 @@ export function WhatsAppAgentModeForm(props: {
       if (!editing) return;
       setTouched(true);
       setSaved(false);
-      setForm((draft) => Object.assign(draft, formOf(editing)));
+      syncForm(formOf(editing));
     },
   );
 
@@ -248,14 +253,25 @@ export function WhatsAppAgentModeForm(props: {
       fixed: props.fixedConnectionId,
     }),
     ({ connections, owners, fixed }) => {
-      if (untrack(touched)) return;
+      const current = untrack(() => ({ ...form }));
+      const unedited = untrack(syncedForm) === JSON.stringify(current);
+      const awaitingOwner = current.connectionId !== "" && current.agentId === "";
+      if (untrack(touched) && !unedited && !awaitingOwner) return;
+      if (awaitingOwner) {
+        const owner = owners.find((entry) => entry.connectionId === current.connectionId);
+        if (owner) {
+          syncForm(formOf(owner));
+          return;
+        }
+        if (untrack(touched) && !unedited) return;
+      }
       if (fixed) {
         const owner = owners.find((entry) => entry.connectionId === fixed);
         // After an agent-controlled link the backend already created the
         // specialist as owner, so the form opens with it selected. With no
         // owner yet, agentId stays empty on purpose: no silent agents[0]
         // pick — the user creates the specialist or chooses explicitly.
-        if (owner) setForm((draft) => Object.assign(draft, formOf(owner)));
+        if (owner) syncForm(formOf(owner));
         else
           setForm((draft) => {
             draft.connectionId = fixed;
@@ -264,7 +280,7 @@ export function WhatsAppAgentModeForm(props: {
       }
       const first = owners[0];
       if (first) {
-        setForm((draft) => Object.assign(draft, formOf(first)));
+        syncForm(formOf(first));
         return;
       }
       setForm((draft) => {
@@ -278,7 +294,7 @@ export function WhatsAppAgentModeForm(props: {
     setTouched(true);
     setSaved(false);
     const owner = ownerOf(connectionId);
-    if (owner) setForm((draft) => Object.assign(draft, formOf(owner)));
+    if (owner) syncForm(formOf(owner));
     else
       setForm((draft) => {
         draft.connectionId = connectionId;
@@ -352,6 +368,7 @@ export function WhatsAppAgentModeForm(props: {
     setSaved(false);
     try {
       if (await props.setup.onSave(input)) {
+        setSyncedForm(JSON.stringify({ ...form }));
         setSaved(true);
         props.onSaved?.();
       }

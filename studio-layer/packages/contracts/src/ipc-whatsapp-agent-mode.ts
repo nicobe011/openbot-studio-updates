@@ -68,7 +68,14 @@ export type WaAgentModeMemoryKind = (typeof WA_AGENT_MODE_MEMORY_KINDS)[number];
 export const WA_AGENT_MODE_PIPELINE_KINDS = ["sales", "support", "relationship", "custom"] as const;
 export type WaAgentModePipelineKind = (typeof WA_AGENT_MODE_PIPELINE_KINDS)[number];
 
-export const WA_AGENT_MODE_CONSENT_KINDS = ["opt_in", "opt_out", "block", "unblock"] as const;
+export const WA_AGENT_MODE_CONSENT_KINDS = [
+  "opt_in",
+  "opt_out",
+  "block",
+  "unblock",
+  "owner_authorization",
+  "owner_authorization_revoked",
+] as const;
 export type WaAgentModeConsentKind = (typeof WA_AGENT_MODE_CONSENT_KINDS)[number];
 
 export interface WaAgentModeConnectionAgent {
@@ -126,6 +133,8 @@ export interface WaAgentModeContact {
   paused: boolean;
   optInStatus: WaAgentModeOptInStatus;
   optInSource: string | null;
+  ownerAuthorizedAt?: string | null;
+  ownerAuthorizationSource?: string | null;
   optOutAt: string | null;
   blocked: boolean;
   tags: string[];
@@ -152,6 +161,7 @@ export interface WaAgentModeContactInput {
   stageId?: string | null;
   optInStatus?: WaAgentModeOptInStatus;
   optInSource?: string | null;
+  ownerAuthorizationSource?: string | null;
   tags?: string[];
 }
 
@@ -425,6 +435,7 @@ export interface WaAgentModeImportContactsCsvInput {
   agentId: string;
   csv: string;
   optInSource?: string | null;
+  ownerAuthorizationSource?: string | null;
   pipelineId?: string | null;
   stageId?: string | null;
 }
@@ -616,6 +627,7 @@ export function isWaAgentModeContactInput(value: unknown): value is WaAgentModeC
       "stageId",
       "optInStatus",
       "optInSource",
+      "ownerAuthorizationSource",
       "tags",
     ]) &&
     isIdentifier(value.connectionId) &&
@@ -633,6 +645,8 @@ export function isWaAgentModeContactInput(value: unknown): value is WaAgentModeC
     (value.stageId === undefined || isNullable(value.stageId, isIdentifier)) &&
     (value.optInStatus === undefined || isOneOf(WA_AGENT_MODE_OPT_IN_STATUSES, value.optInStatus)) &&
     (value.optInSource === undefined || isNullableLabel(value.optInSource, WA_AGENT_MODE_LIMITS.source)) &&
+    (value.ownerAuthorizationSource === undefined ||
+      isNullableLabel(value.ownerAuthorizationSource, WA_AGENT_MODE_LIMITS.source)) &&
     (value.tags === undefined || isTags(value.tags))
   );
 }
@@ -891,12 +905,22 @@ export function isWaAgentModeCampaignStatsInput(value: unknown): value is WaAgen
 export function isWaAgentModeImportContactsCsvInput(value: unknown): value is WaAgentModeImportContactsCsvInput {
   return (
     isDynamicRecord(value) &&
-    hasOnly(value, ["connectionId", "agentId", "csv", "optInSource", "pipelineId", "stageId"]) &&
+    hasOnly(value, [
+      "connectionId",
+      "agentId",
+      "csv",
+      "optInSource",
+      "ownerAuthorizationSource",
+      "pipelineId",
+      "stageId",
+    ]) &&
     isIdentifier(value.connectionId) &&
     isIdentifier(value.agentId) &&
     isBoundedString(value.csv, WA_AGENT_MODE_LIMITS.csv) &&
     value.csv.trim().length > 0 &&
     (value.optInSource === undefined || isNullableLabel(value.optInSource, WA_AGENT_MODE_LIMITS.source)) &&
+    (value.ownerAuthorizationSource === undefined ||
+      isNullableLabel(value.ownerAuthorizationSource, WA_AGENT_MODE_LIMITS.source)) &&
     (value.pipelineId === undefined || isNullable(value.pipelineId, isIdentifier)) &&
     (value.stageId === undefined || isNullable(value.stageId, isIdentifier))
   );
@@ -978,6 +1002,9 @@ export function isWaAgentModeContact(value: unknown): value is WaAgentModeContac
     isBoolean(value.paused) &&
     isOneOf(WA_AGENT_MODE_OPT_IN_STATUSES, value.optInStatus) &&
     isNullableLabel(value.optInSource, WA_AGENT_MODE_LIMITS.source) &&
+    (value.ownerAuthorizedAt === undefined || isNullable(value.ownerAuthorizedAt, isTimestamp)) &&
+    (value.ownerAuthorizationSource === undefined ||
+      isNullableLabel(value.ownerAuthorizationSource, WA_AGENT_MODE_LIMITS.source)) &&
     isNullable(value.optOutAt, isTimestamp) &&
     isBoolean(value.blocked) &&
     isTags(value.tags) &&

@@ -162,7 +162,7 @@ try {
   const store = newStore(db);
 
   step("migrations reach the latest version with the WhatsApp Agent Mode tables", () => {
-    check(LATEST_SCHEMA_VERSION >= 81, "latest schema version includes prospects and opt-out suppression");
+    check(LATEST_SCHEMA_VERSION >= 82, "latest schema version includes owner authorization");
     const version = db?.prepare("SELECT max(version) AS version FROM schema_migrations").get() as { version: number };
     equal(version.version, LATEST_SCHEMA_VERSION, "schema_migrations records the latest version");
     const tables = (
@@ -940,10 +940,21 @@ try {
     args: Record<string, unknown>,
     agentId: string,
     requestedByPerson = false,
+    authorizationTurn = requestedByPerson,
   ): Promise<{ success: boolean; data: Record<string, unknown> }> => {
     toolCall += 1;
     const result = await Effect.runPromise(
-      handleWhatsAppAgentTool(tool, args, store, agentId, `e2e-${toolCall}`, (text) => text, requestedByPerson),
+      handleWhatsAppAgentTool(
+        tool,
+        args,
+        store,
+        agentId,
+        `e2e-${toolCall}`,
+        (text) => text,
+        requestedByPerson,
+        null,
+        authorizationTurn,
+      ),
     );
     if (!result) throw new Error(`tool ${tool} returned null`);
     const text = result.contentItems[0]?.text ?? "{}";
@@ -3479,7 +3490,11 @@ try {
     );
     check(bridge.includes("Execute the bridge work"), "bridge note framing authorizes executing the import");
     check(bridge.includes("whatsapp_import_contacts"), "bridge framing names the import tool");
-    check(bridge.includes("does not authorize sending"), "bridge framing still forbids sending and campaign start");
+    check(bridge.includes("approved_list"), "bridge framing records owner authorization for an approved list");
+    check(
+      bridge.includes("does not authorize starting a campaign"),
+      "bridge framing still forbids campaign start without human approval",
+    );
     check(!bridge.includes(WHATSAPP_BRIDGE_MARKER), "bridge marker is stripped from the framed note");
     const normal = frame("Atualização do canal: pesquisa terminou.");
     check(normal.includes("do not do it again here"), "normal channel note keeps the report-only framing");
@@ -3923,6 +3938,251 @@ try {
     ]);
     equal(batch.deleted, 2, "delete batch dedupes and removes both contacts");
   });
+
+  await stepAsync(
+    "studio.15: owner authorization approaches approved leads, opt-out wins, mode stays in sync",
+    async () => {
+      store.upsertConnectionAgent({
+        connectionId: "conn-s15",
+        agentId: "agent-s15",
+        mode: "automatic",
+        aiTiming: false,
+        allowProactive: true,
+      });
+
+      const refused = await callTool(
+        "whatsapp_send_message",
+        { phone: "5511915550001", name: "Sem Autorização", text: "Olá!", proactive: true },
+        "agent-s15",
+      );
+      equal(refused.success, false, "unknown lead without authorization is refused");
+      check(
+        JSON.stringify(refused.data).includes("whatsapp_record_consent"),
+        "refusal orients to whatsapp_record_consent instead of a dead end",
+      );
+
+      const selfAuthorize = await callTool(
+        "whatsapp_record_consent",
+        { phone: "5511915550002", name: "Auto", source: "owner_approval" },
+        "agent-s15",
+      );
+      equal(selfAuthorize.success, false, "no owner/team turn cannot record authorization");
+      check(
+        JSON.stringify(selfAuthorize.data).includes("authorization_requires_owner"),
+        "self-authorization refusal names the owner/team turn requirement",
+      );
+
+      const externalAuthorize = await Effect.runPromise(
+        handleWhatsAppAgentTool(
+          "whatsapp_record_consent",
+          { phone: "5511915550003", name: "Externo", source: "owner_approval" },
+          store,
+          "agent-s15",
+          "s15-external-authorize",
+          (text) => text,
+          false,
+          { connectionId: "conn-s15", contactPhone: "5511915550003" },
+          true,
+        ),
+      );
+      equal(externalAuthorize?.success, false, "external contact conversation cannot record authorization");
+      check(
+        (externalAuthorize?.contentItems[0]?.text ?? "").includes("conversa externa"),
+        "external authorization refusal explains the scope",
+      );
+
+      const imported = await callTool(
+        "whatsapp_import_contacts",
+        {
+          contacts: [
+            { phone: "5511915550010", name: "Empresa Um", company: "Um LTDA" },
+            { phone: "5511915550011", name: "Empresa Dois", company: "Dois LTDA" },
+          ],
+          authorization: { source: "approved_list", detail: "lista aprovada pelo dono" },
+        },
+        "agent-s15",
+        false,
+        true,
+      );
+      equal(imported.success, true, "approved list imports in a team turn");
+      const authorizedIds = (imported.data.authorized as string[] | undefined) ?? [];
+      equal(authorizedIds.length, 2, "approved list import records authorization for both leads");
+      equal(
+        store.listContacts({ agentId: "agent-s15", connectionId: "conn-s15" }).length,
+        0,
+        "authorized prospects stay out of the CRM until a real send",
+      );
+
+      const first = store.scopedContact("agent-s15", "conn-s15", authorizedIds[0] ?? "");
+      equal(first.optInStatus, "unknown", "owner authorization does not fake contact opt-in");
+      check(first.ownerAuthorizedAt !== null, "owner authorization timestamp is recorded");
+      equal(first.ownerAuthorizationSource, "approved_list", "authorization source is recorded");
+      equal(first.modeOverride, null, "new contact inherits the connection mode with no ghost override");
+      equal(
+        waEffectiveMode(store.connectionAgent("conn-s15")?.mode ?? "manual", first.modeOverride),
+        "automatic",
+        "new contact effective mode is the connection automatic mode",
+      );
+      const consentRows = db
+        ?.prepare("SELECT kind, source FROM wa_consent_events WHERE contact_id = ? ORDER BY created_at, rowid")
+        .all(first.contactId) as Array<{ kind: string; source: string }>;
+      check(
+        consentRows.some((row) => row.kind === "owner_authorization" && row.source === "approved_list"),
+        "authorization is auditable in wa_consent_events",
+      );
+
+      const sent = await callTool(
+        "whatsapp_send_message",
+        { contactId: first.contactId, text: "Olá! Vi sua empresa e posso ajudar.", proactive: true },
+        "agent-s15",
+        false,
+        true,
+      );
+      equal(sent.success, true, "authorized unknown lead sends in automatic mode");
+      equal((sent.data.job as { status?: string } | undefined)?.status, "queued", "send queues without approval");
+      equal(sent.data.effectiveMode, "automatic", "send reports the automatic effective mode");
+      const visible = store.listContacts({ agentId: "agent-s15", connectionId: "conn-s15" });
+      equal(visible.length, 1, "first real send brings the lead into the CRM");
+      equal(visible[0]?.prospect, false, "CRM lead is no longer a prospect");
+      check(visible[0]?.stageId !== null, "CRM lead lands on a pipeline stage");
+      check(visible[0]?.ownerAuthorizedAt !== null, "CRM lead keeps the owner authorization status");
+      equal(visible[0]?.optInStatus, "unknown", "CRM status stays honest: authorized by owner, not opt-in");
+
+      const second = store.scopedContact("agent-s15", "conn-s15", authorizedIds[1] ?? "");
+      const campaign = store.createCampaign({
+        connectionId: "conn-s15",
+        agentId: "agent-s15",
+        name: "Prospecção aprovada",
+        objective: "Abordar empresas aprovadas",
+        contactIds: [second.contactId],
+      });
+      equal(campaign.added, 1, "authorized lead is campaign eligible");
+      equal(campaign.skipped.length, 0, "authorized lead is not skipped for consent");
+
+      store.scheduleFollowup({
+        agentId: "agent-s15",
+        connectionId: "conn-s15",
+        contactId: second.contactId,
+        nextActivityAt: futureIso(3600),
+        text: "Retomando o contato com a Empresa Dois.",
+      });
+      advanceSeconds(3601);
+      const followups = store.processDueFollowups();
+      check(followups.executed >= 1, "authorized follow-up executes instead of stalling on consent");
+      check(
+        store
+          .listJobs({ agentId: "agent-s15", connectionId: "conn-s15", contactId: second.contactId })
+          .some((job) => job.status === "queued"),
+        "authorized follow-up queues a send job",
+      );
+
+      store.recordConsent({
+        agentId: "agent-s15",
+        connectionId: "conn-s15",
+        contactId: first.contactId,
+        kind: "opt_out",
+        source: "whatsapp_inbound",
+      });
+      const optedOut = store.scopedContact("agent-s15", "conn-s15", first.contactId);
+      equal(optedOut.ownerAuthorizedAt, null, "opt-out clears owner authorization");
+      throwsCode(
+        () =>
+          store.enqueueSend({
+            agentId: "agent-s15",
+            connectionId: "conn-s15",
+            contactId: first.contactId,
+            body: "não deve sair",
+            idempotencyKey: "s15-optout",
+            proactive: true,
+          }),
+        "contact_opted_out",
+        "opt-out blocks sending even after authorization",
+      );
+      throwsCode(
+        () =>
+          store.recordConsent({
+            agentId: "agent-s15",
+            connectionId: "conn-s15",
+            contactId: first.contactId,
+            kind: "owner_authorization",
+            source: "owner_approval",
+          }),
+        "contact_opted_out",
+        "owner authorization cannot override opt-out",
+      );
+
+      store.upsertConnectionAgent({
+        connectionId: "conn-s15-mode",
+        agentId: "agent-s15-mode",
+        mode: "assisted",
+        aiTiming: false,
+        allowProactive: true,
+      });
+      const modeContact = store.upsertContact({
+        connectionId: "conn-s15-mode",
+        agentId: "agent-s15-mode",
+        phone: "5511915550020",
+        name: "Modo",
+        ownerAuthorization: { source: "owner_approval" },
+        prospect: false,
+      });
+      const waiting = store.enqueueSend({
+        agentId: "agent-s15-mode",
+        connectionId: "conn-s15-mode",
+        contactId: modeContact.contactId,
+        body: "aguardando",
+        idempotencyKey: "s15-assisted",
+        proactive: true,
+      });
+      equal(waiting.status, "awaiting_approval", "assisted mode still waits for approval");
+      store.updateContact("agent-s15-mode", "conn-s15-mode", modeContact.contactId, { modeOverride: "assisted" });
+      store.upsertConnectionAgent({
+        connectionId: "conn-s15-mode",
+        agentId: "agent-s15-mode",
+        mode: "automatic",
+        aiTiming: false,
+        allowProactive: true,
+      });
+      equal(store.job(waiting.jobId).status, "awaiting_approval", "explicit assisted override keeps waiting");
+      store.updateContact("agent-s15-mode", "conn-s15-mode", modeContact.contactId, { modeOverride: null });
+      equal(store.job(waiting.jobId).status, "queued", "clearing the override releases the waiting job");
+      equal(store.connectionAgent("conn-s15-mode")?.mode, "automatic", "connection mode change is the single source");
+      const afterMode = store.enqueueSend({
+        agentId: "agent-s15-mode",
+        connectionId: "conn-s15-mode",
+        contactId: modeContact.contactId,
+        body: "sem aprovação",
+        idempotencyKey: "s15-automatic",
+        proactive: true,
+      });
+      equal(afterMode.status, "queued", "automatic mode queues without approval after the switch");
+
+      store.upsertConnectionAgent({
+        connectionId: "conn-s15-off",
+        agentId: "agent-s15-off",
+        mode: "automatic",
+        aiTiming: false,
+        allowProactive: false,
+      });
+      const offContact = store.upsertContact({
+        connectionId: "conn-s15-off",
+        agentId: "agent-s15-off",
+        phone: "5511915550030",
+        name: "Aprovado",
+        ownerAuthorization: { source: "owner_approval" },
+        prospect: false,
+      });
+      const offJob = store.enqueueSend({
+        agentId: "agent-s15-off",
+        connectionId: "conn-s15-off",
+        contactId: offContact.contactId,
+        body: "aprovado pelo dono",
+        idempotencyKey: "s15-allow-off",
+        proactive: true,
+      });
+      equal(offJob.status, "queued", "specific owner authorization passes even with proactive switch off");
+    },
+  );
 
   step("state persists after closing and reopening the database", () => {
     const before = store.overview("agent-a");

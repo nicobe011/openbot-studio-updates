@@ -26,11 +26,14 @@ import {
   type WaMemoryKind,
   type WaOperationMode,
   type WaOptInStatus,
+  type WaOwnerAuthorization,
   type WaPipeline,
   type WaPipelineStage,
   type WaSendJob,
   type WaSendJobKind,
+  waCanApproach,
   waEffectiveMode,
+  waOwnerAuthorized,
 } from "./wa-types";
 
 export interface WaStoreOptions {
@@ -468,6 +471,8 @@ function decodeContact(row: DynamicRecord): WaContact {
     paused: num(row, "paused") === 1,
     optInStatus: text(row, "opt_in_status") as WaOptInStatus,
     optInSource: cleanLabel(nullableText(row, "opt_in_source"), WA_AGENT_MODE_LIMITS.source),
+    ownerAuthorizedAt: nullableText(row, "owner_authorized_at"),
+    ownerAuthorizationSource: cleanLabel(nullableText(row, "owner_authorization_source"), WA_AGENT_MODE_LIMITS.source),
     optOutAt: nullableText(row, "opt_out_at"),
     blocked: num(row, "blocked") === 1,
     tags,
@@ -619,6 +624,45 @@ export class WaAgentModeStore {
       );
   }
 
+  #releaseAwaitingApproval(connectionId: string, contactId?: string): number {
+    const owner = this.connectionAgent(connectionId);
+    if (!owner || owner.mode !== "automatic") return 0;
+    const rows = databaseRows(
+      this.#db
+        .prepare(
+          `SELECT j.* FROM wa_send_jobs j JOIN wa_contacts c ON c.contact_id = j.contact_id
+           WHERE j.connection_id = ? AND j.status = 'awaiting_approval'
+             ${contactId ? "AND j.contact_id = ?" : ""}
+             AND c.paused = 0 AND c.blocked = 0
+             AND c.opt_in_status NOT IN ('opted_out', 'denied')
+             AND (c.mode_override IS NULL OR c.mode_override = 'automatic')
+           ORDER BY j.created_at ASC`,
+        )
+        .all(...(contactId ? [connectionId, contactId] : [connectionId])),
+    );
+    const nowMs = this.#now().getTime();
+    for (const row of rows) {
+      const job = decodeJob(row);
+      const notBefore = new Date(
+        Math.max(nowMs + job.typingSeconds * 1000, Date.parse(job.notBefore) || 0),
+      ).toISOString();
+      this.#db
+        .prepare(
+          "UPDATE wa_send_jobs SET status = 'queued', not_before = ?, updated_at = ? WHERE job_id = ? AND status = 'awaiting_approval'",
+        )
+        .run(notBefore, this.#timestamp(), job.jobId);
+      this.#activity({
+        connectionId: job.connectionId,
+        agentId: job.agentId,
+        contactId: job.contactId,
+        campaignId: job.campaignId,
+        kind: "send_queued",
+        detail: { jobId: job.jobId, jobKind: job.kind, reason: "mode_changed_to_automatic" },
+      });
+    }
+    return rows.length;
+  }
+
   upsertConnectionAgent(input: WaConnectionAgentInput): WaConnectionAgent {
     // Omitted rhythm fields keep the saved values: swapping the responsible
     // agent must not reset the typing/interval the user configured.
@@ -730,6 +774,7 @@ export class WaAgentModeStore {
       }
       const saved = this.connectionAgent(input.connectionId);
       if (!saved) throw new Error("Connection agent was not saved.");
+      if (saved.mode === "automatic") this.#releaseAwaitingApproval(input.connectionId);
       return saved;
     });
   }
@@ -836,6 +881,39 @@ export class WaAgentModeStore {
       .run(initial?.pipelineId ?? null, initial?.stageId ?? null, this.#timestamp(), contactId);
   }
 
+  #applyOwnerAuthorization(contact: WaContact, authorization: WaOwnerAuthorization): boolean {
+    if (contact.blocked || contact.optInStatus === "opted_out" || contact.optInStatus === "denied") return false;
+    const source = truncateWaText(authorization.source, WA_AGENT_MODE_LIMITS.source);
+    const now = this.#timestamp();
+    this.#db
+      .prepare(
+        `INSERT INTO wa_consent_events (event_id, contact_id, connection_id, agent_id, kind, source, detail, created_at)
+         VALUES (?, ?, ?, ?, 'owner_authorization', ?, ?, ?)`,
+      )
+      .run(
+        randomUUID(),
+        contact.contactId,
+        contact.connectionId,
+        contact.agentId,
+        source,
+        authorization.detail ? truncateWaText(authorization.detail, WA_AGENT_MODE_LIMITS.detail) : null,
+        now,
+      );
+    this.#db
+      .prepare(
+        "UPDATE wa_contacts SET owner_authorized_at = ?, owner_authorization_source = ?, updated_at = ? WHERE contact_id = ?",
+      )
+      .run(now, source, now, contact.contactId);
+    this.#activity({
+      connectionId: contact.connectionId,
+      agentId: contact.agentId,
+      contactId: contact.contactId,
+      kind: "consent_owner_authorization",
+      detail: { source },
+    });
+    return true;
+  }
+
   upsertContact(input: WaContactInput): WaContact {
     this.#requireOwner(input.connectionId, input.agentId);
     const phone = normalizePhone(input.phone);
@@ -911,6 +989,8 @@ export class WaAgentModeStore {
             detail: { fields: changedFields.join(","), source },
           });
         }
+        if (input.ownerAuthorization)
+          this.#applyOwnerAuthorization(this.contact(existing.contactId), input.ownerAuthorization);
         return this.contact(existing.contactId);
       }
       const suppression = this.#suppressionFor(input.connectionId, phone);
@@ -956,6 +1036,7 @@ export class WaAgentModeStore {
         kind: "contact_created",
         detail: { phone, source, prospect, suppressed: suppression !== null },
       });
+      if (input.ownerAuthorization) this.#applyOwnerAuthorization(this.contact(contactId), input.ownerAuthorization);
       return this.contact(contactId);
     });
   }
@@ -1085,6 +1166,8 @@ export class WaAgentModeStore {
         now,
         contactId,
       );
+    if (patch.modeOverride !== undefined && patch.modeOverride !== "manual" && patch.paused !== true)
+      this.#releaseAwaitingApproval(connectionId, contactId);
     if (patch.paused === true || patch.modeOverride === "manual") {
       this.#cancelPendingJobs(contactId, patch.modeOverride === "manual" ? "manual_mode" : "contact_paused");
       this.#db
@@ -1227,11 +1310,24 @@ export class WaAgentModeStore {
     agentId: string;
     connectionId: string;
     contactId: string;
-    kind: "opt_in" | "opt_out" | "block" | "unblock";
+    kind: "opt_in" | "opt_out" | "block" | "unblock" | "owner_authorization" | "owner_authorization_revoked";
     source: string;
     detail?: string;
   }): WaContact {
     const consentContact = this.scopedContact(input.agentId, input.connectionId, input.contactId);
+    if (input.kind === "owner_authorization" && consentContact.blocked)
+      throw new WaAgentModeError(
+        "contact_blocked",
+        "Este contato está bloqueado: autorização do dono não vence bloqueio. Só o humano desbloqueia na ficha do CRM antes de qualquer abordagem.",
+      );
+    if (
+      input.kind === "owner_authorization" &&
+      (consentContact.optInStatus === "opted_out" || consentContact.optInStatus === "denied")
+    )
+      throw new WaAgentModeError(
+        "contact_opted_out",
+        "Este contato está em opt-out: autorização do dono não vence opt-out e não foi registrada. Se foi engano, só o humano libera na ficha do CRM (Marcar opt-in).",
+      );
     const now = this.#timestamp();
     return withTransaction(this.#db, () => {
       if (input.kind === "opt_in" || input.kind === "unblock")
@@ -1260,13 +1356,29 @@ export class WaAgentModeStore {
       } else if (input.kind === "opt_out") {
         this.#db
           .prepare(
-            "UPDATE wa_contacts SET opt_in_status = 'opted_out', opt_out_at = ?, updated_at = ? WHERE contact_id = ?",
+            "UPDATE wa_contacts SET opt_in_status = 'opted_out', opt_out_at = ?, owner_authorized_at = NULL, owner_authorization_source = NULL, updated_at = ? WHERE contact_id = ?",
           )
           .run(now, now, input.contactId);
         this.#cancelPendingJobs(input.contactId, "opt_out");
+      } else if (input.kind === "owner_authorization") {
+        this.#db
+          .prepare(
+            "UPDATE wa_contacts SET owner_authorized_at = ?, owner_authorization_source = ?, updated_at = ? WHERE contact_id = ?",
+          )
+          .run(now, truncateWaText(input.source, WA_AGENT_MODE_LIMITS.source), now, input.contactId);
+      } else if (input.kind === "owner_authorization_revoked") {
+        this.#db
+          .prepare(
+            "UPDATE wa_contacts SET owner_authorized_at = NULL, owner_authorization_source = NULL, updated_at = ? WHERE contact_id = ?",
+          )
+          .run(now, input.contactId);
+        for (const kind of ["proactive", "followup", "campaign"] as const)
+          this.#cancelPendingJobs(input.contactId, "authorization_revoked", kind);
       } else if (input.kind === "block") {
         this.#db
-          .prepare("UPDATE wa_contacts SET blocked = 1, updated_at = ? WHERE contact_id = ?")
+          .prepare(
+            "UPDATE wa_contacts SET blocked = 1, owner_authorized_at = NULL, owner_authorization_source = NULL, updated_at = ? WHERE contact_id = ?",
+          )
           .run(now, input.contactId);
         this.#cancelPendingJobs(input.contactId, "blocked");
       } else {
@@ -1623,16 +1735,16 @@ export class WaAgentModeStore {
       !this.#hasInboundEvidence(contact);
     const kind: WaSendJobKind = input.kind ?? (input.campaignId ? "campaign" : proactive ? "proactive" : "reply");
     if (proactive && !input.requestedByPerson) {
-      if (!owner.allowProactive) {
-        throw new WaAgentModeError(
-          "proactive_disabled",
-          "Mensagens proativas estão desligadas nesta conexão. O usuário precisa ligar a opção proativa nas configurações do modo agente, ou pedir o envio explicitamente no chat.",
-        );
-      }
-      if (contact.optInStatus !== "granted") {
+      if (!waCanApproach(contact)) {
         throw new WaAgentModeError(
           "consent_required",
-          "Mensagem proativa exige consentimento (opt-in) registrado deste contato. Sem opt-in, só responda quem escreveu primeiro, ou o usuário precisa pedir explicitamente o envio para este número (a ferramenta registra a autorização quando o pedido é para um telefone + nome específicos).",
+          "Mensagem proativa sem autorização registrada para este contato: nada foi enfileirado. Registre a autorização do dono com whatsapp_record_consent (source owner_approval, approved_list ou contact_initiated) no turno do dono ou do time, importe a lista aprovada com authorization em whatsapp_import_contacts, ou peça o envio explícito para telefone + nome no chat. Não peça cadastro manual de opt-in ao dono: opt-in é do contato; autorização para abordar é do dono. Sem autorização, só responda quem escreveu primeiro.",
+        );
+      }
+      if (!owner.allowProactive && !waOwnerAuthorized(contact)) {
+        throw new WaAgentModeError(
+          "proactive_disabled",
+          "Mensagens proativas estão desligadas nesta conexão. O usuário precisa ligar a opção proativa nas configurações do modo agente, registrar a autorização do dono para este contato com whatsapp_record_consent, ou pedir o envio explicitamente no chat.",
         );
       }
     }
@@ -1757,12 +1869,15 @@ export class WaAgentModeStore {
         connectionId: input.contact.connectionId,
         contactId: contact.contactId,
       });
-      if (before === null && !["awaiting_approval", "queued", "sending", "sent", "uncertain"].includes(job.status))
+      if (
+        (before === null || before.prospect) &&
+        !["awaiting_approval", "queued", "sending", "sent", "uncertain"].includes(job.status)
+      )
         throw new WaAgentModeError(
           `job_${job.status}`,
           "Nenhuma mensagem foi enfileirada para este número, então nenhum contato novo foi criado no CRM.",
         );
-      return { contact: this.contact(contact.contactId), job, createdContact: before === null };
+      return { contact: this.contact(contact.contactId), job, createdContact: before === null || before.prospect };
     });
   }
 
@@ -2586,7 +2701,7 @@ export class WaAgentModeStore {
         const ineligible =
           contact.blocked || contact.optInStatus === "opted_out" || contact.optInStatus === "denied"
             ? "blocked_or_opted_out"
-            : contact.optInStatus !== "granted"
+            : !waCanApproach(contact)
               ? "consent_required"
               : null;
         const result = this.#db
@@ -2836,6 +2951,7 @@ export class WaAgentModeStore {
     agentId: string;
     csv: string;
     optInSource?: string | null;
+    ownerAuthorization?: WaOwnerAuthorization | null;
     pipelineId?: string | null;
     stageId?: string | null;
   }): {
@@ -2909,6 +3025,7 @@ export class WaAgentModeStore {
       const existing = this.contactByPhone(input.agentId, input.connectionId, phone);
       if (existing) {
         duplicates.push(phone);
+        if (input.ownerAuthorization) this.#applyOwnerAuthorization(existing, input.ownerAuthorization);
         return;
       }
       const rowOptIn = optInIndex >= 0 && explicitYes.test((cells[optInIndex] ?? "").trim());
@@ -2933,6 +3050,7 @@ export class WaAgentModeStore {
               cleanLabel(input.optInSource, WA_AGENT_MODE_LIMITS.source) ??
               "csv_opt_in_column")
             : null,
+          ownerAuthorization: input.ownerAuthorization ?? null,
           source: "csv",
           prospect: false,
         }),
@@ -2964,6 +3082,7 @@ export class WaAgentModeStore {
       notes?: string | null;
     }>;
     objective?: string | null;
+    authorization?: WaOwnerAuthorization | null;
     sourceAgentId?: string | null;
     sourceThreadId?: string | null;
     pipelineId?: string | null;
@@ -2974,6 +3093,7 @@ export class WaAgentModeStore {
     duplicates: string[];
     invalid: Array<{ index: number; phone: string; reason: string }>;
     optedOut: WaContact[];
+    authorized: WaContact[];
     warnings: string[];
   } {
     this.#requireOwner(input.connectionId, input.agentId);
@@ -2982,6 +3102,7 @@ export class WaAgentModeStore {
     const duplicates: string[] = [];
     const invalid: Array<{ index: number; phone: string; reason: string }> = [];
     const optedOut: WaContact[] = [];
+    const authorized: WaContact[] = [];
     const warnings: string[] = [];
     const seen = new Set<string>();
     input.contacts.forEach((entry, index) => {
@@ -3009,6 +3130,7 @@ export class WaAgentModeStore {
         email: entry.email ?? null,
         pipelineId: input.pipelineId ?? null,
         stageId: input.stageId ?? null,
+        ownerAuthorization: input.authorization ?? null,
         source: "import",
         prospect: true,
       });
@@ -3016,6 +3138,8 @@ export class WaAgentModeStore {
       else created.push(contact);
       if (contact.optInStatus === "opted_out" || contact.optInStatus === "denied" || contact.blocked) {
         optedOut.push(contact);
+      } else if (input.authorization && contact.ownerAuthorizedAt !== null) {
+        authorized.push(contact);
       }
       if (isBrazilLandline(phone))
         warnings.push(`${phone}: parece telefone fixo (8 dígitos); provavelmente não tem WhatsApp.`);
@@ -3049,9 +3173,11 @@ export class WaAgentModeStore {
         duplicates: duplicates.length,
         invalid: invalid.length,
         optedOut: optedOut.length,
+        authorized: authorized.length,
+        authorizationSource: input.authorization?.source ?? null,
       },
     });
-    return { created, existing, duplicates, invalid, optedOut, warnings };
+    return { created, existing, duplicates, invalid, optedOut, authorized, warnings };
   }
 
   operationReport(input: {

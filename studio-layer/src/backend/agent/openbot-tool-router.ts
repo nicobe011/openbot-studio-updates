@@ -225,6 +225,7 @@ import {
   responseAttachmentMessageId,
   visualReplyFileName,
   visualReplyMessageId,
+  WHATSAPP_BRIDGE_MARKER,
 } from "./delivery-content";
 import type { DrainScheduler } from "./drain-scheduler";
 import { handleExternalMemoryTool } from "./external-memory";
@@ -2704,6 +2705,7 @@ export class OpenBotToolRouter {
         (text) => this.#hooks.redactMcp(text),
         this.#requestedByPerson(senderAgentId, params.turnId, executionThreadId),
         externalScope,
+        this.#whatsappAuthorizationTurn(senderAgentId, params.turnId, executionThreadId),
       );
       if (whatsappResult) return whatsappResult;
     }
@@ -3707,6 +3709,23 @@ export class OpenBotToolRouter {
     return (
       deliveries.length > 0 &&
       deliveries.every(({ delivery }) => delivery.sender.kind === "agent" && delivery.sender.agentId !== agentId)
+    );
+  }
+
+  #whatsappAuthorizationTurn(agentId: string, turnId: string, executionThreadId: string): boolean {
+    if (this.#messaging.store.linkForThread(executionThreadId)) return false;
+    if (this.#channels.store.channelForThread(executionThreadId)) return false;
+    if (this.#requestedOnlyByTeammates(agentId, turnId)) return true;
+    const deliveries = this.#mailbox.findDeliveriesByTurn(agentId, turnId);
+    return (
+      deliveries.length > 0 &&
+      deliveries.every(
+        ({ delivery, senderChannelId }) =>
+          delivery.sender.kind === "agent" &&
+          delivery.sender.agentId === agentId &&
+          senderChannelId !== undefined &&
+          delivery.text.includes(WHATSAPP_BRIDGE_MARKER),
+      )
     );
   }
 

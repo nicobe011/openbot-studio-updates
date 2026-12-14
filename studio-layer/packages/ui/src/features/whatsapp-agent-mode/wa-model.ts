@@ -141,6 +141,7 @@ export interface WaAgentModeActions {
     agentId: string;
     csv: string;
     optInSource?: string | null;
+    ownerAuthorizationSource?: string | null;
     pipelineId?: string | null;
     stageId?: string | null;
   }): Promise<WaImportResult>;

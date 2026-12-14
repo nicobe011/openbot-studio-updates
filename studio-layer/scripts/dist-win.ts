@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+
 const steps: string[][] = [
   ["bun", "scripts/prepare-voice.ts", "--runtime-only", "--target=win32-x64"],
   ["bun", "scripts/prepare-remote-desktop-runtime.ts", "win32", "x64"],
@@ -9,7 +10,7 @@ const steps: string[][] = [
 ];
 for (const step of steps) {
   console.log(`\n=== STEP: ${step.join(" ")} ===`);
-  const result = spawnSync(step[0], step.slice(1), {
+  const result = spawnSync(step[0] ?? "bun", step.slice(1), {
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
     shell: process.platform === "win32",

@@ -26,6 +26,15 @@ function equal(actual: unknown, expected: unknown, message: string): void {
   assert.equal(actual, expected, message);
 }
 
+const packageJson = JSON.parse(await readFile(resolve(import.meta.dirname, "../package.json"), "utf8")) as {
+  studioBuild?: number;
+};
+const builderConfig = await readFile(resolve(import.meta.dirname, "../electron-builder.yml"), "utf8");
+check(
+  typeof packageJson.studioBuild === "number" && builderConfig.includes(`+studio.${packageJson.studioBuild}-`),
+  "electron-builder artifactName must carry the same studio build as package.json studioBuild",
+);
+
 const installerBytes = randomBytes(256 * 1024);
 const installerSha256 = createHash("sha256").update(installerBytes).digest("hex");
 const root = await mkdtemp(join(tmpdir(), "openbot-studio-temporary-update-"));

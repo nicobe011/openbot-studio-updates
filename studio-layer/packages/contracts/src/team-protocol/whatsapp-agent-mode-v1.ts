@@ -52,7 +52,14 @@ const JOB_STATUSES = ["awaiting_approval", "queued", "sending", "sent", "failed"
 const CAMPAIGN_STATUSES = ["draft", "running", "paused", "completed", "cancelled"] as const;
 const MEMORY_KINDS = ["fact", "interest", "need", "objection", "preference", "note", "decision", "summary"] as const;
 const PIPELINE_KINDS = ["sales", "support", "relationship", "custom"] as const;
-const CONSENT_KINDS = ["opt_in", "opt_out", "block", "unblock"] as const;
+const CONSENT_KINDS = [
+  "opt_in",
+  "opt_out",
+  "block",
+  "unblock",
+  "owner_authorization",
+  "owner_authorization_revoked",
+] as const;
 
 const name = string(200);
 const text = string(500);
@@ -146,7 +153,13 @@ const contact = fields(
     createdAt: timestamp,
     updatedAt: timestamp,
   },
-  { city: nullableName, segment: nullableName, prospect: boolean },
+  {
+    city: nullableName,
+    segment: nullableName,
+    prospect: boolean,
+    ownerAuthorizedAt: nullable(timestamp),
+    ownerAuthorizationSource: nullable(name),
+  },
 );
 
 const memory = fields({
@@ -306,6 +319,7 @@ export const WHATSAPP_AGENT_MODE_CODECS: ReadonlyMap<string, OptionalRouteCodec>
           stageId: nullableId,
           optInStatus: oneOf(...OPT_IN_STATUSES),
           optInSource: nullable(name),
+          ownerAuthorizationSource: nullable(name),
           tags,
         },
       ),
@@ -460,7 +474,12 @@ export const WHATSAPP_AGENT_MODE_CODECS: ReadonlyMap<string, OptionalRouteCodec>
     adminRoute(
       fields(
         { connectionId: identifier, agentId: identifier, csv: string(1_000_000) },
-        { optInSource: nullable(name), pipelineId: nullableId, stageId: nullableId },
+        {
+          optInSource: nullable(name),
+          ownerAuthorizationSource: nullable(name),
+          pipelineId: nullableId,
+          stageId: nullableId,
+        },
       ),
       fields({
         created: list(contact, 5_000),

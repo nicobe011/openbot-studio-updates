@@ -76,6 +76,7 @@ export interface WaContactPromptContext {
   mode: WaConnectionAgent["mode"];
   effectiveMode: WaConnectionAgent["mode"];
   optInStatus: WaContact["optInStatus"];
+  ownerAuthorized: boolean;
   paused: boolean;
   stageName: string | null;
   summary: string | null;
@@ -114,6 +115,7 @@ export function waContactPromptContext(
     mode: owner.mode,
     effectiveMode: store.effectiveMode(owner, contact),
     optInStatus: contact.optInStatus,
+    ownerAuthorized: contact.ownerAuthorizedAt !== null,
     paused: contact.paused,
     stageName,
     summary: contact.summary?.slice(0, WA_CONTACT_SUMMARY_PROMPT_CHARACTERS) ?? null,

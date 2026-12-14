@@ -3,7 +3,7 @@
   "productName": "OpenBot Studio",
   "desktopName": "openbot-studio.desktop",
   "version": "0.88.0",
-  "studioBuild": 14,
+  "studioBuild": 15,
   "description": "OpenBot Studio: a local-first multi-agent desktop workspace with WhatsApp Agent Mode and CRM.",
   "author": {
     "name": "Norbert Bodziony",

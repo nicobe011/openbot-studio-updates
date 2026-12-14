@@ -98,7 +98,8 @@ export const WA_ERROR_MESSAGES_PT: Record<string, string> = {
   connection_owned_by_other_agent: "Este número já é de outro agente. Troque o agente responsável primeiro.",
   connection_not_legacy_whatsapp:
     "O controle por agente precisa de um número de WhatsApp vinculado. Vincule um número e depois entregue a um agente.",
-  consent_required: "Mensagem proativa precisa de opt-in registrado. Registre o consentimento do contato primeiro.",
+  consent_required:
+    "Mensagem proativa sem autorização registrada. Registre a autorização do dono (whatsapp_record_consent ou botão na ficha) ou importe a lista aprovada com autorização; opt-in é do contato, autorização para abordar é do dono.",
   manual_mode: "Modo manual: o agente não deve enviar para este contato. Mude o modo para permitir o envio.",
   agent_cannot_loosen_brake:
     "O agente não pode afrouxar o freio (modo manual, pausa ou transferência). Só o humano libera o contato na tela do CRM.",
@@ -309,16 +310,19 @@ export function createWaAgentModeOperations(
           connectionId: input.connectionId ? resolveConnectionId(store, input.connectionId) : undefined,
         })
         .map((item) => withPublicConnectionId(store, item)),
-    upsertContact: (input) =>
-      withPublicConnectionId(
+    upsertContact: (input) => {
+      const { ownerAuthorizationSource, ...rest } = input;
+      return withPublicConnectionId(
         store,
         store.upsertContact({
-          ...input,
+          ...rest,
           connectionId: resolveConnectionId(store, input.connectionId),
+          ownerAuthorization: ownerAuthorizationSource ? { source: ownerAuthorizationSource } : null,
           source: "manual_ui",
           prospect: false,
         }),
-      ),
+      );
+    },
     updateContact: (input) =>
       withPublicConnectionId(
         store,
@@ -400,9 +404,11 @@ export function createWaAgentModeOperations(
       withPublicConnectionId(store, store.setCampaignStatus(input.campaignId, input.status, input.approvedBy)),
     campaignStats: (input) => store.campaignStats(input.campaignId),
     importContactsCsv: (input) => {
+      const { ownerAuthorizationSource, ...rest } = input;
       const imported = store.importContactsCsv({
-        ...input,
+        ...rest,
         connectionId: resolveConnectionId(store, input.connectionId),
+        ownerAuthorization: ownerAuthorizationSource ? { source: ownerAuthorizationSource } : null,
       });
       return { ...imported, created: imported.created.map((item) => withPublicConnectionId(store, item)) };
     },

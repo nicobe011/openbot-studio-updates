@@ -12,7 +12,7 @@ import {
   toast,
   X,
 } from "@openbot/ui";
-import { createEffect, createSignal, createStore, For, Show, untrack } from "solid-js";
+import { createEffect, createSignal, createStore, For, onCleanup, Show, untrack } from "solid-js";
 import { useText } from "../../text";
 import type { CrmAgent } from "../crm/crm-model";
 import { waErrorMessage, waLastErrorMessage } from "./wa-errors";
@@ -20,6 +20,7 @@ import {
   WA_MEMORY_KINDS,
   WA_MODES,
   type WaActivity,
+  type WaConnectionAgent,
   type WaContact,
   type WaContactMemory,
   type WaContactMessage,
@@ -27,16 +28,18 @@ import {
   type WaMemoryKind,
   type WaMode,
   type WaSendJob,
+  waEffectiveMode,
 } from "./wa-model";
 import {
   WA_JOB_KEY,
   WA_LIMITS,
   WA_MEMORY_KEY,
   WA_MODE_KEY,
-  WA_OPT_IN_KEY,
   WaSelect,
   WaWaitingBadge,
+  waConsentKey,
   waInitials,
+  waOwnerAuthorized,
   waTooLong,
 } from "./wa-parts";
 
@@ -48,6 +51,8 @@ const ACTIVITY_KIND_KEY: Record<string, AppTextKey> = {
   consent_opt_out: "crm.wa.activity.kind.consentOptOut",
   consent_block: "crm.wa.activity.kind.consentBlock",
   consent_unblock: "crm.wa.activity.kind.consentUnblock",
+  consent_owner_authorization: "crm.wa.activity.kind.consentOwnerAuthorization",
+  consent_owner_authorization_revoked: "crm.wa.activity.kind.consentOwnerAuthorizationRevoked",
   send_queued: "crm.wa.activity.kind.sendQueued",
   send_awaiting_approval: "crm.wa.activity.kind.sendAwaitingApproval",
   send_sent: "crm.wa.activity.kind.sendSent",
@@ -135,6 +140,7 @@ export function WaContactDetail(props: {
     loading: true,
   });
   const [busy, setBusy] = createSignal(false);
+  const [owners, setOwners] = createSignal<WaConnectionAgent[]>([]);
   const [confirmDelete, setConfirmDelete] = createSignal(false);
   const [draft, setDraft] = createStore<{
     name: string;
@@ -202,6 +208,22 @@ export function WaContactDetail(props: {
     if (failure?.status === "rejected") toast.error(waErrorMessage(t, failure.reason, t("crm.wa.loadFailed")));
   };
 
+  const refreshMode = async () => {
+    try {
+      const [nextOwners, contacts] = await Promise.all([
+        actions().listConnectionAgents(),
+        actions().listContacts({ agentId: contact().agentId, connectionId: contact().connectionId, limit: 1000 }),
+      ]);
+      setOwners(nextOwners);
+      const fresh = contacts.find((entry) => entry.contactId === contact().contactId);
+      if (fresh) setContact(fresh);
+    } catch {}
+  };
+  const modeTimer = setInterval(() => {
+    if (!document.hidden && !busy()) void refreshMode();
+  }, 12_000);
+  onCleanup(() => clearInterval(modeTimer));
+
   createEffect(
     () => props.contact.contactId,
     () => {
@@ -209,6 +231,7 @@ export function WaContactDetail(props: {
       setContact(next);
       syncDraft(next);
       void load(next);
+      void refreshMode();
     },
   );
 
@@ -262,6 +285,12 @@ export function WaContactDetail(props: {
     props.whatsapp.connections.find((connection) => connection.connectionId === contact().connectionId)?.label ??
     contact().connectionId;
   const modeChoice = (): ModeChoice => contact().modeOverride ?? "inherit";
+  const connectionOwner = () => owners().find((owner) => owner.connectionId === contact().connectionId);
+  const connectionMode = () => connectionOwner()?.mode ?? null;
+  const effectiveMode = () => {
+    const mode = connectionMode();
+    return mode ? waEffectiveMode(mode, contact().modeOverride) : null;
+  };
   const parsedTags = () =>
     draft.tags
       .split(",")
@@ -312,7 +341,14 @@ export function WaContactDetail(props: {
       </div>
       <div class="crm-side-body">
         <div class="wa-badges">
-          <Badge variant="secondary">{t(WA_OPT_IN_KEY[contact().optInStatus])}</Badge>
+          <Badge
+            variant={contact().optInStatus === "granted" || waOwnerAuthorized(contact()) ? "secondary" : "outline"}
+          >
+            {t(waConsentKey(contact()))}
+          </Badge>
+          <Badge variant={effectiveMode() === "manual" ? "destructive" : "outline"}>
+            {effectiveMode() ? t(WA_MODE_KEY[effectiveMode() as WaMode]) : t("crm.wa.mode.unknown")}
+          </Badge>
           <Show when={contact().paused}>
             <Badge variant="outline">{t("crm.wa.contact.paused")}</Badge>
           </Show>
@@ -409,6 +445,32 @@ export function WaContactDetail(props: {
               </div>
             )}
           </Show>
+          <Show when={contact().ownerAuthorizationSource}>
+            {(source) => (
+              <div class="crm-field">
+                <dt>{t("crm.wa.field.ownerAuthorizationSource")}</dt>
+                <dd>
+                  <span class="crm-static">{source()}</span>
+                </dd>
+              </div>
+            )}
+          </Show>
+          <div class="crm-field">
+            <dt>{t("crm.wa.field.connectionMode")}</dt>
+            <dd>
+              <span class="crm-static">
+                {connectionMode() ? t(WA_MODE_KEY[connectionMode() as WaMode]) : t("crm.wa.mode.unknown")}
+              </span>
+            </dd>
+          </div>
+          <div class="crm-field">
+            <dt>{t("crm.wa.field.effectiveMode")}</dt>
+            <dd>
+              <span class="crm-static">
+                {effectiveMode() ? t(WA_MODE_KEY[effectiveMode() as WaMode]) : t("crm.wa.mode.unknown")}
+              </span>
+            </dd>
+          </div>
         </dl>
 
         <section class="crm-side-section">
@@ -417,7 +479,13 @@ export function WaContactDetail(props: {
             label={t("crm.wa.field.mode")}
             options={MODE_CHOICES}
             value={modeChoice()}
-            text={(value) => (value === "inherit" ? t("crm.wa.mode.inherit") : t(WA_MODE_KEY[value]))}
+            text={(value) =>
+              value === "inherit"
+                ? connectionMode()
+                  ? t("crm.wa.mode.inheritNamed", { mode: t(WA_MODE_KEY[connectionMode() as WaMode]) })
+                  : t("crm.wa.mode.inherit")
+                : t(WA_MODE_KEY[value])
+            }
             onChange={(value) =>
               void apply(() => actions().updateContact(contact(), { modeOverride: value === "inherit" ? null : value }))
             }
@@ -445,6 +513,40 @@ export function WaContactDetail(props: {
                 onClick={() => void apply(() => actions().updateContact(contact(), { paused: false }))}
               >
                 {t("crm.wa.contact.resume")}
+              </Button>
+            </Show>
+            <Show
+              when={
+                !waOwnerAuthorized(contact()) &&
+                contact().optInStatus !== "granted" &&
+                contact().optInStatus !== "opted_out" &&
+                contact().optInStatus !== "denied" &&
+                !contact().blocked
+              }
+            >
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={busy()}
+                onClick={() =>
+                  void apply(() => actions().recordConsent(contact(), "owner_authorization", "owner_approval"))
+                }
+              >
+                {t("crm.wa.contact.ownerAuthorize")}
+              </Button>
+            </Show>
+            <Show when={waOwnerAuthorized(contact())}>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={busy()}
+                onClick={() =>
+                  void apply(() => actions().recordConsent(contact(), "owner_authorization_revoked", "owner_approval"))
+                }
+              >
+                {t("crm.wa.contact.ownerAuthorizationRevoke")}
               </Button>
             </Show>
             <Show when={contact().optInStatus !== "granted"}>

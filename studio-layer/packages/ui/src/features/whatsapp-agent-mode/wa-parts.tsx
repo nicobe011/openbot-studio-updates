@@ -26,11 +26,15 @@ export const WA_OPT_IN_KEY = {
   opted_out: "crm.wa.optIn.optedOut",
 } as const satisfies Record<WaOptInStatus, AppTextKey>;
 
-export function waConsentKey(contact: Pick<WaContact, "optInStatus" | "ownerAuthorizedAt">): AppTextKey {
+export function waConsentKey(
+  contact: Pick<WaContact, "optInStatus" | "ownerAuthorizedAt">,
+  connection?: { mode: WaMode; allowProactive: boolean } | null,
+): AppTextKey {
   if (contact.optInStatus === "opted_out") return "crm.wa.optIn.optedOut";
   if (contact.optInStatus === "denied") return "crm.wa.optIn.denied";
   if (contact.optInStatus === "granted") return "crm.wa.optIn.granted";
   if (contact.ownerAuthorizedAt) return "crm.wa.optIn.ownerAuthorized";
+  if (connection?.mode === "automatic" && connection.allowProactive) return "crm.wa.optIn.ownerAuthorized";
   return "crm.wa.optIn.unknown";
 }
 

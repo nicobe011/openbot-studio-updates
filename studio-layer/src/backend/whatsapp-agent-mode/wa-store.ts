@@ -739,7 +739,7 @@ export class WaAgentModeStore {
           intervalMin,
           intervalMax,
           (input.aiTiming ?? existing?.aiTiming ?? true) ? 1 : 0,
-          (input.allowProactive ?? existing?.allowProactive ?? false) ? 1 : 0,
+          (input.allowProactive ?? existing?.allowProactive ?? ((input.mode ?? existing?.mode ?? "automatic") === "automatic")) ? 1 : 0,
           input.maxMessagesPerDay ?? existing?.maxMessagesPerDay ?? 200,
           input.sendWindowStartMinutes !== undefined
             ? input.sendWindowStartMinutes
@@ -1735,16 +1735,17 @@ export class WaAgentModeStore {
       !this.#hasInboundEvidence(contact);
     const kind: WaSendJobKind = input.kind ?? (input.campaignId ? "campaign" : proactive ? "proactive" : "reply");
     if (proactive && !input.requestedByPerson) {
-      if (!waCanApproach(contact)) {
-        throw new WaAgentModeError(
-          "consent_required",
-          "Mensagem proativa sem autorização registrada para este contato: nada foi enfileirado. Registre a autorização do dono com whatsapp_record_consent (source owner_approval, approved_list ou contact_initiated) no turno do dono ou do time, importe a lista aprovada com authorization em whatsapp_import_contacts, ou peça o envio explícito para telefone + nome no chat. Não peça cadastro manual de opt-in ao dono: opt-in é do contato; autorização para abordar é do dono. Sem autorização, só responda quem escreveu primeiro.",
-        );
-      }
+      const connectionAuthorized = owner.allowProactive && (mode === "automatic" || mode === "assisted");
       if (!owner.allowProactive && !waOwnerAuthorized(contact)) {
         throw new WaAgentModeError(
           "proactive_disabled",
-          "Mensagens proativas estão desligadas nesta conexão. O usuário precisa ligar a opção proativa nas configurações do modo agente, registrar a autorização do dono para este contato com whatsapp_record_consent, ou pedir o envio explicitamente no chat.",
+          "Abordar contatos novos está desligado nesta conexão. Ligue 'Abordar contatos novos automaticamente' nas configurações do modo agente, registre a autorização do dono para este contato com whatsapp_record_consent, ou peça o envio explicitamente no chat.",
+        );
+      }
+      if (!waCanApproach(contact) && !connectionAuthorized) {
+        throw new WaAgentModeError(
+          "consent_required",
+          "Mensagem proativa sem autorização: nada foi enfileirado. Ligue 'Abordar contatos novos automaticamente' nas configurações do modo agente desta conexão (padrão no Automático), registre a autorização do dono com whatsapp_record_consent, ou peça o envio explícito para telefone + nome no chat. Não peça cadastro manual de opt-in ao dono.",
         );
       }
     }
@@ -2669,7 +2670,7 @@ export class WaAgentModeStore {
     pipelineId?: string | null;
     contactIds: string[];
   }): { campaign: WaCampaign; added: number; skipped: Array<{ contactId: string; reason: string }> } {
-    this.#requireOwner(input.connectionId, input.agentId);
+    const campaignOwner = this.#requireOwner(input.connectionId, input.agentId);
     const now = this.#timestamp();
     const campaignId = randomUUID();
     const skipped: Array<{ contactId: string; reason: string }> = [];
@@ -2701,7 +2702,8 @@ export class WaAgentModeStore {
         const ineligible =
           contact.blocked || contact.optInStatus === "opted_out" || contact.optInStatus === "denied"
             ? "blocked_or_opted_out"
-            : !waCanApproach(contact)
+            : !waCanApproach(contact) &&
+                !(campaignOwner.allowProactive && campaignOwner.mode !== "manual")
               ? "consent_required"
               : null;
         const result = this.#db

@@ -405,11 +405,21 @@ export function WhatsAppCrmBoard(props: {
     const owner = ownerOf(contact);
     return owner ? waEffectiveMode(owner.mode, contact.modeOverride) : null;
   };
-  const optBadge = (contact: WaContact) => (
-    <Badge variant={contact.optInStatus === "granted" || waOwnerAuthorized(contact) ? "secondary" : "outline"}>
-      {t(waConsentKey(contact))}
-    </Badge>
-  );
+  const optBadge = (contact: WaContact) => {
+    const owner = ownerOf(contact);
+    const connectionAuthorized = owner?.mode === "automatic" && owner.allowProactive;
+    return (
+      <Badge
+        variant={
+          contact.optInStatus === "granted" || waOwnerAuthorized(contact) || connectionAuthorized
+            ? "secondary"
+            : "outline"
+        }
+      >
+        {t(waConsentKey(contact, owner))}
+      </Badge>
+    );
+  };
   const modeBadge = (contact: WaContact) => {
     const mode = effectiveModeOf(contact);
     return (
@@ -1962,7 +1972,6 @@ function CampaignDialog(
         contact.connectionId === form.connectionId &&
         contact.agentId === form.agentId &&
         form.agentId !== "" &&
-        (contact.optInStatus === "granted" || waOwnerAuthorized(contact)) &&
         contact.optInStatus !== "opted_out" &&
         contact.optInStatus !== "denied" &&
         !contact.blocked,

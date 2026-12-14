@@ -501,9 +501,9 @@ export const messages = {
   "connector.whatsappAgentMode.aiTiming": "Decisão inteligente de tempo pela IA",
   "connector.whatsappAgentMode.aiTimingDescription":
     "O agente escolhe os tempos de digitação e de espera dentro dos limites acima.",
-  "connector.whatsappAgentMode.allowProactive": "Permitir mensagens proativas",
+  "connector.whatsappAgentMode.allowProactive": "Abordar contatos novos automaticamente",
   "connector.whatsappAgentMode.allowProactiveDescription":
-    "O agente pode começar uma conversa com contatos que deram opt-in, não só responder.",
+    "No Automático, o agente já aborda contatos novos sem pedir autorização contato a contato. No Assistido, cada mensagem espera sua aprovação. Opt-out e bloqueio sempre vencem.",
   "connector.whatsappAgentMode.invalid":
     "Confira o ritmo: digitação de 25–40 segundos, esperas de 2–10 minutos, o mínimo não pode passar do máximo.",
   "connector.whatsappAgentMode.save": "Salvar controle do agente",

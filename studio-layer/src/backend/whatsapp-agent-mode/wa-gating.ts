@@ -132,6 +132,9 @@ export function waEnqueueFinalAnswer(
   owner: WaConnectionAgent,
   input: { phone: string; body: string; idempotencyKey: string; name?: string | null },
 ): WaFinalAnswerOutcome {
+  const existing = waContactByPhone(store, owner, input.phone);
+  if (!existing || existing.prospect || !existing.lastMessageAt)
+    return { status: "suppressed", code: "no_open_conversation" };
   try {
     const { job } = store.enqueueSendToPhone({
       contact: {

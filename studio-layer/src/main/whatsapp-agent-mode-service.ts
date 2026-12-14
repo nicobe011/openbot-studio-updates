@@ -99,7 +99,7 @@ export const WA_ERROR_MESSAGES_PT: Record<string, string> = {
   connection_not_legacy_whatsapp:
     "O controle por agente precisa de um número de WhatsApp vinculado. Vincule um número e depois entregue a um agente.",
   consent_required:
-    "Mensagem proativa sem autorização registrada. Registre a autorização do dono (whatsapp_record_consent ou botão na ficha) ou importe a lista aprovada com autorização; opt-in é do contato, autorização para abordar é do dono.",
+    "Mensagem proativa sem autorização. Ligue 'Abordar contatos novos automaticamente' nas configurações da conexão ou registre a autorização do dono (whatsapp_record_consent ou botão na ficha).",
   manual_mode: "Modo manual: o agente não deve enviar para este contato. Mude o modo para permitir o envio.",
   agent_cannot_loosen_brake:
     "O agente não pode afrouxar o freio (modo manual, pausa ou transferência). Só o humano libera o contato na tela do CRM.",
@@ -114,7 +114,7 @@ export const WA_ERROR_MESSAGES_PT: Record<string, string> = {
   contact_paused: "O agente está pausado para este contato. Retome antes de enviar.",
   contact_not_sendable: "O estado atual do contato não permite mais enviar. Confira opt-out, bloqueio e pausa.",
   invalid_phone: "Número de telefone inválido. Use DDI + DDD + número, só dígitos.",
-  proactive_disabled: "Mensagens proativas estão desligadas para este número. Ligue nas configurações da conexão.",
+  proactive_disabled: "Abordar contatos novos está desligado para este número. Ligue 'Abordar contatos novos automaticamente' nas configurações da conexão.",
   daily_limit: "O limite diário de mensagens deste número foi atingido. Tente amanhã ou aumente o limite.",
   invalid_typing_range: "O tempo de digitação precisa ficar entre 25 e 40 segundos.",
   invalid_interval_range: "O intervalo entre mensagens precisa ficar entre 2 e 10 minutos.",

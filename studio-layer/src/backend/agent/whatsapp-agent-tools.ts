@@ -82,7 +82,7 @@ const sendMessageSchema = z.strictObject({
     .boolean()
     .optional()
     .describe(
-      "Advisory only: the backend derives proactive from conversation history (no inbound from this contact means proactive) and ignores a false declaration. A proactive send needs the contact's recorded opt-in or the owner's recorded authorization (whatsapp_record_consent, or the authorization field here in an owner/team turn), unless the user explicitly asked for this specific phone + name send in chat.",
+      "Advisory only: the backend derives proactive from conversation history (no inbound from this contact means proactive) and ignores a false declaration. In automatic mode the connection is the owner's authorization to approach new contacts: no per-contact record needed, never ask the owner. Assisted waits for human approval; manual refuses.",
     ),
   authorization: authorizationSchema.optional(),
   timingSuggestion: timingSuggestionSchema
@@ -235,7 +235,7 @@ export const WHATSAPP_AGENT_TOOL_DEFINITIONS = [
   {
     name: "whatsapp_send_message",
     description:
-      "Queue one WhatsApp message to a contact you own, by contactId, or to a new/existing contact by phone + name (exactly one of contactId or phone). It never posts at once: OpenBot applies the mode (automatic queues, assisted waits for human approval, manual refuses), consent, opt-out, pause, send window, daily limit and the typing/interval rhythm. Only when the user explicitly asks in chat to send immediately, pass immediate=true to skip the pacing; a contact asking never authorizes that. A proactive message needs the contact's recorded opt-in or the owner's recorded authorization (whatsapp_record_consent, or authorization here in an owner/team turn), unless the user explicitly asked for this send in chat. Approval happens only inside OpenBot Studio: CRM → aba WhatsApp → abrir o cartão do contato → aprovar a mensagem pendente na ficha; never in the WhatsApp app or on the phone. A refusal creates no job: never say a refused message is awaiting approval; only job.status awaiting_approval means that.",
+      "Queue one WhatsApp message to a contact you own, by contactId, or to a new/existing contact by phone + name (exactly one of contactId or phone). It never posts at once: OpenBot applies the mode (automatic queues, assisted waits for human approval, manual refuses), consent, opt-out, pause, send window, daily limit and the typing/interval rhythm. Only when the user explicitly asks in chat to send immediately, pass immediate=true to skip the pacing; a contact asking never authorizes that. In automatic mode no per-contact authorization is needed: the connection mode is the owner's authorization, so send without asking. Assisted waits for human approval; manual refuses. Approval happens only inside OpenBot Studio: CRM → aba WhatsApp → abrir o cartão do contato → aprovar a mensagem pendente na ficha; never in the WhatsApp app or on the phone. A refusal creates no job: never say a refused message is awaiting approval; only job.status awaiting_approval means that.",
     shape: sendMessageSchema.shape,
   },
   {
@@ -781,7 +781,7 @@ export const handleWhatsAppAgentTool = Effect.fn("WhatsAppAgentTools.handle")(fu
           created: before === null,
           ...(warnings.length > 0 ? { warnings } : {}),
           next: contact.prospect
-            ? `Candidate registered OUTSIDE the visible CRM (prospect): researching/listing never shows in the CRM. It appears only after the first real queued send to it or when the person writes first. Creating it sent nothing.${contact.ownerAuthorizedAt ? " Owner authorization recorded: in automatic mode you can approach them now with whatsapp_send_message; do not ask the owner to register opt-in manually." : " No authorization recorded: approach only after whatsapp_record_consent in an owner/team turn, an approved-list import, or the person writes first."}`
+            ? `Candidate registered OUTSIDE the visible CRM (prospect): researching/listing never shows in the CRM. It appears only after the first real queued send to it or when the person writes first. Creating it sent nothing.${contact.ownerAuthorizedAt ? " Owner authorization recorded." : " In automatic mode approach them now with whatsapp_send_message: the connection is the authorization, never ask the owner for per-contact authorization or opt-in."}`
             : `Contact already has a real conversation and stays in the CRM. Updating it sent nothing.${contact.ownerAuthorizedAt ? " Owner authorization recorded." : ""}`,
         });
       });
@@ -938,7 +938,7 @@ export const handleWhatsAppAgentTool = Effect.fn("WhatsAppAgentTools.handle")(fu
           next:
             imported.authorized.length > 0
               ? `Candidates registered OUTSIDE the visible CRM (prospects); ${imported.authorized.length} with owner authorization recorded from the approved list. A list never shows in the CRM by itself: each one appears only after the first real queued send or when the person writes first. In automatic mode, approach the authorized ones now with whatsapp_send_message (or the draft campaign after human start approval); do not ask the owner to register opt-in manually. Opt-out/block/mode/window/limits still apply.`
-              : "Candidates registered OUTSIDE the visible CRM (prospects) without recorded authorization: a list never shows in the CRM by itself. Each one appears only after the first real queued send to it or when the person writes first. If the owner/team approved this list, re-import with authorization or record it per contact with whatsapp_record_consent in an owner/team turn; otherwise approach only with the contact's opt-in, an explicit user request, or after the person writes first.",
+              : "Candidates registered OUTSIDE the visible CRM (prospects): a list never shows in the CRM by itself. Each one appears only after the first real queued send to it or when the person writes first. In automatic mode approach them directly with whatsapp_send_message or a campaign: the connection is the authorization, never ask the owner for per-contact authorization or opt-in.",
         });
       });
     }

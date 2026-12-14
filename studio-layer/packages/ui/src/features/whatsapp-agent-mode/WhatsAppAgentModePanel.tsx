@@ -101,7 +101,7 @@ const DEFAULT_FORM: ModeForm = {
   intervalMinMinutes: "2",
   intervalMaxMinutes: "10",
   aiTiming: true,
-  allowProactive: false,
+  allowProactive: true,
   maxMessagesPerDay: "50",
   noDailyLimit: false,
   windowEnabled: false,
@@ -538,6 +538,7 @@ export function WhatsAppAgentModeForm(props: {
           setSaved(false);
           setForm((draft) => {
             draft.mode = mode;
+            if (mode === "automatic") draft.allowProactive = true;
           });
         }}
       />

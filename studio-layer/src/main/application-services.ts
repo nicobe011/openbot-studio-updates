@@ -1027,6 +1027,8 @@ async function createMessagingServices({
       createAgentProfile: (input) => service.createAgentProfile(input),
       updateAgentProfile: (input) => service.updateAgent(input),
       createMemory: (input) => service.createMemory(input),
+      listMemories: (agentId) => service.listMemories(agentId),
+      updateMemory: (input) => service.updateMemory(input),
       ensureDeletable: (agentId) => service.ensureAgentDeletable(agentId),
       deleteAgent: (agentId) => service.deleteAgent(agentId),
       sidebarChatIds: () => service.sidebarChatIds(),
@@ -3025,7 +3027,7 @@ export async function createApplicationServices({
             "[Follow-up agendado — isto NÃO é uma mensagem do contato. O contato não escreveu nada agora.]",
             `O follow-up que você agendou para este contato venceu (${due.scheduledAt}).`,
             ...(due.note ? [`Sua anotação do follow-up: ${due.note}`] : []),
-            "Decida o próximo passo com o contexto e as memórias deste contato: se for hora de falar, envie com openbot.whatsapp_send_message (modo, consentimento, janela, limite diário e ritmo continuam valendo; sem opt-in registrado, mensagem proativa é recusada) e termine com NO_REPLY. Se não for hora, reagende com openbot.whatsapp_schedule_followup ou só registre memória/resumo e termine com NO_REPLY. Não finja que o contato respondeu.",
+            "Decida o próximo passo com o contexto e as memórias deste contato: se for hora de falar, envie com openbot.whatsapp_send_message (o modo da conexão é a autorização: em Automático você aborda sem registro por contato; opt-out, bloqueio, pausa, modo manual, janela, limite diário e ritmo continuam valendo) e termine com NO_REPLY. Se não for hora, reagende com openbot.whatsapp_schedule_followup ou só registre memória/resumo e termine com NO_REPLY. Não finja que o contato respondeu.",
           ].join("\n"),
           sourcePaths: [],
           origin: {

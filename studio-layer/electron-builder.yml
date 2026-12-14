@@ -147,7 +147,7 @@ win:
 nsis:
   oneClick: false
   allowToChangeInstallationDirectory: true
-  artifactName: OpenBot-Studio-${version}+studio.15-${arch}-Setup.${ext}
+  artifactName: OpenBot-Studio-${version}+studio.16-${arch}-Setup.${ext}
   shortcutName: OpenBot Studio
   uninstallDisplayName: OpenBot Studio ${version}
   installerIcon: build/icon-studio.ico

@@ -229,7 +229,7 @@ export function mockWhatsappAgentMode(): OpenBotDesktopApi["whatsappAgentMode"] 
         intervalMinSeconds: intervalMin,
         intervalMaxSeconds: intervalMax,
         aiTiming: input.aiTiming ?? existing?.aiTiming ?? true,
-        allowProactive: input.allowProactive ?? existing?.allowProactive ?? false,
+        allowProactive: input.allowProactive ?? existing?.allowProactive ?? ((input.mode ?? existing?.mode ?? "automatic") === "automatic"),
         maxMessagesPerDay: input.maxMessagesPerDay ?? existing?.maxMessagesPerDay ?? 200,
         sendWindowStartMinutes:
           input.sendWindowStartMinutes !== undefined
@@ -436,10 +436,11 @@ export function mockWhatsappAgentMode(): OpenBotDesktopApi["whatsappAgentMode"] 
       const mode = effectiveMode(connection.mode, contact.modeOverride);
       if (mode === "manual") throw new Error("Manual mode: the agent must not send to this contact.");
       if (input.proactive) {
-        if (!canApproach(contact))
-          throw new Error("Proactive message without recorded owner authorization or contact opt-in.");
+        const connectionAuthorized = connection.allowProactive && (mode === "automatic" || mode === "assisted");
+        if (!canApproach(contact) && !connectionAuthorized)
+          throw new Error("Proactive message without authorization.");
         if (!connection.allowProactive && !contact.ownerAuthorizedAt)
-          throw new Error("Proactive messages are disabled for this connection.");
+          throw new Error("Approaching new contacts is disabled for this connection.");
       }
       const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, Math.round(value)));
       const typingSeconds = connection.aiTiming
@@ -632,7 +633,7 @@ export function mockWhatsappAgentMode(): OpenBotDesktopApi["whatsappAgentMode"] 
     listCampaigns: async (input) =>
       clone([...campaigns.values()].filter((campaign) => !input.agentId || campaign.agentId === input.agentId)),
     createCampaign: async (input) => {
-      owner(input.connectionId, input.agentId);
+      const campaignOwner = owner(input.connectionId, input.agentId);
       const campaign: WaAgentModeCampaign = {
         campaignId: id("campaign"),
         connectionId: input.connectionId,
@@ -657,7 +658,8 @@ export function mockWhatsappAgentMode(): OpenBotDesktopApi["whatsappAgentMode"] 
         }
         if (contact.blocked || contact.optInStatus === "opted_out" || contact.optInStatus === "denied")
           skipped.push({ contactId, reason: "blocked_or_opted_out" });
-        else if (!canApproach(contact)) skipped.push({ contactId, reason: "consent_required" });
+        else if (!canApproach(contact) && !(campaignOwner.allowProactive && campaignOwner.mode !== "manual"))
+          skipped.push({ contactId, reason: "consent_required" });
         else added.add(contactId);
       }
       recipients.set(campaign.campaignId, added);

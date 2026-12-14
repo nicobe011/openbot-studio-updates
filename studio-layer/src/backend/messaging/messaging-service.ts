@@ -112,7 +112,10 @@ import { WhatsAppConnect } from "./whatsapp/whatsapp-connect";
 import { whatsAppOrchestratorMemories, whatsAppOrchestratorProfile } from "./whatsapp/whatsapp-orchestrator";
 import type { WhatsAppRuntime } from "./whatsapp/whatsapp-runtime";
 import {
+  whatsAppSpecialistAutomaticMemory,
+  whatsAppSpecialistDescriptionRefresh,
   whatsAppSpecialistMemories,
+  whatsAppSpecialistMemoryRefresh,
   whatsAppSpecialistProfile,
   whatsAppSpecialistRename,
 } from "./whatsapp/whatsapp-specialist";
@@ -156,10 +159,13 @@ export interface MessagingAgents {
     },
   ): Effect.Effect<AgentSummary, AgentLifecycleFailed>;
   createMemory(input: { agentId: string; text: string }): unknown;
+  listMemories?(agentId: string): ReadonlyArray<{ id: string; text: string }>;
+  updateMemory?(input: { agentId: string; memoryId: string; text: string }): unknown;
   updateAgentProfile?(input: {
     agentId: string;
     name: string;
     title: string;
+    description?: string;
   }): Effect.Effect<AgentSummary, AgentLifecycleFailed>;
   ensureDeletable(agentId: string): Effect.Effect<void, AgentLifecycleFailed>;
   deleteAgent(agentId: string): Effect.Effect<void, AgentLifecycleFailed>;
@@ -1112,6 +1118,39 @@ export class MessagingService {
     return yield* this.#orchestratorLock.withPermit(this.#addSharedOrchestrator("whatsapp", input));
   }, Effect.uninterruptible).bind(this);
 
+  readonly #refreshWhatsAppSpecialist = Effect.fn("MessagingService.refreshWhatsAppSpecialist")(function* (
+    this: MessagingService,
+    agent: AgentSummary,
+  ) {
+    const rename = whatsAppSpecialistRename(agent);
+    const description = whatsAppSpecialistDescriptionRefresh(agent.description ?? "");
+    if ((rename || description) && this.#agents.updateAgentProfile)
+      yield* this.#agents
+        .updateAgentProfile({
+          agentId: agent.id,
+          name: rename?.name ?? agent.name,
+          title: rename?.title ?? agent.title,
+          ...(description ? { description } : {}),
+        })
+        .pipe(Effect.catch(() => Effect.succeed(agent)));
+    if (this.#agents.listMemories && this.#agents.updateMemory) {
+      try {
+        const memories = this.#agents.listMemories(agent.id);
+        let hasAutomaticRule = false;
+        for (const memory of memories) {
+          const refreshed = whatsAppSpecialistMemoryRefresh(memory.text);
+          const text = refreshed ?? memory.text;
+          if (text.includes("autorização para abordar contatos novos é da conexão")) hasAutomaticRule = true;
+          if (refreshed) this.#agents.updateMemory({ agentId: agent.id, memoryId: memory.id, text: refreshed });
+        }
+        if (!hasAutomaticRule)
+          this.#agents.createMemory({ agentId: agent.id, text: whatsAppSpecialistAutomaticMemory() });
+      } catch (error) {
+        this.#warn(error);
+      }
+    }
+  }).bind(this);
+
   readonly ensureWhatsAppSpecialist = Effect.fn("MessagingService.ensureWhatsAppSpecialist")(function* (
     this: MessagingService,
     workspaceId: string,
@@ -1147,13 +1186,7 @@ export class MessagingService {
     const ownerAgent = owner ? this.#agents.listAgents().find((agent) => agent.id === owner.agentId) : undefined;
     const ownerIsSpecialist = ownerAgent?.avatarSeed === WHATSAPP_SPECIALIST_AVATAR.avatarSeed;
     if (owner && ownerAgent && (ownerIsSpecialist || !replaceNonSpecialist)) {
-      if (ownerIsSpecialist) {
-        const rename = whatsAppSpecialistRename(ownerAgent);
-        if (rename && this.#agents.updateAgentProfile)
-          yield* this.#agents
-            .updateAgentProfile({ agentId: ownerAgent.id, ...rename })
-            .pipe(Effect.catch(() => Effect.succeed(ownerAgent)));
-      }
+      if (ownerIsSpecialist) yield* this.#refreshWhatsAppSpecialist(ownerAgent);
       return { agentId: owner.agentId, sectionId: null, created: false };
     }
     const ownedAgentIds = new Set(store.listConnectionAgents().map((entry) => entry.agentId));
@@ -1176,6 +1209,7 @@ export class MessagingService {
         .pipe(toMessagingOperationFailed));
     if (!orphan)
       for (const text of whatsAppSpecialistMemories()) this.#agents.createMemory({ agentId: agent.id, text });
+    else yield* this.#refreshWhatsAppSpecialist(agent);
     yield* messagingStep(() =>
       store.upsertConnectionAgent({
         connectionId,
@@ -1186,7 +1220,7 @@ export class MessagingService {
         intervalMinSeconds: owner?.intervalMinSeconds ?? 120,
         intervalMaxSeconds: owner?.intervalMaxSeconds ?? 600,
         aiTiming: owner?.aiTiming ?? true,
-        allowProactive: owner?.allowProactive ?? false,
+        allowProactive: owner?.allowProactive ?? true,
         maxMessagesPerDay: owner?.maxMessagesPerDay ?? 50,
         ...(owner
           ? {

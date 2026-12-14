@@ -59,10 +59,15 @@ try {
   addConnection("conn-race", "5511900000004");
   addConnection("conn-orphan", "5511900000005");
   addConnection("conn-compensate", "5511900000006");
+  addConnection("conn-stale", "5511900000007");
 
-  const agents = new Map<string, { id: string; name: string; avatarSeed: string }>();
+  const agents = new Map<
+    string,
+    { id: string; name: string; title: string; description: string; avatarSeed: string }
+  >();
   const createdProfiles: Array<Record<string, unknown>> = [];
-  const memories: Array<{ agentId: string; text: string }> = [];
+  const memories: Array<{ id: string; agentId: string; text: string }> = [];
+  let memorySequence = 0;
   let sequence = 0;
   const messagingAgents: MessagingAgents = {
     // biome-ignore lint/nursery/noUnsafeTypeAssertion: test double at the injected service boundary; the real store and service run unmodified.
@@ -76,16 +81,41 @@ try {
         if (input.name.length > INPUT_LIMITS.agentName) throw new Error("Agent name is too long.");
         if (input.title.length > INPUT_LIMITS.agentTitle) throw new Error("Agent title is too long.");
         sequence += 1;
-        const agent = { id: `agent-specialist-${sequence}`, name: input.name, avatarSeed: input.avatarSeed };
+        const agent = {
+          id: `agent-specialist-${sequence}`,
+          name: input.name,
+          title: input.title,
+          description: input.description,
+          avatarSeed: input.avatarSeed,
+        };
         agents.set(agent.id, agent);
         createdProfiles.push({ ...input });
         // biome-ignore lint/nursery/noUnsafeTypeAssertion: test double at the injected service boundary; the real store and service run unmodified.
         return agent as AgentSummary;
       }),
     createMemory: (input) => {
-      memories.push(input);
-      return null;
+      memorySequence += 1;
+      const memory = { id: `memory-${memorySequence}`, ...input };
+      memories.push(memory);
+      return memory;
     },
+    listMemories: (agentId) => memories.filter((memory) => memory.agentId === agentId),
+    updateMemory: (input) => {
+      const memory = memories.find((entry) => entry.id === input.memoryId && entry.agentId === input.agentId);
+      if (!memory) throw new Error("memory not found");
+      memory.text = input.text;
+      return memory;
+    },
+    updateAgentProfile: (input) =>
+      Effect.sync(() => {
+        const agent = agents.get(input.agentId);
+        if (!agent) throw new Error("agent not found");
+        agent.name = input.name;
+        agent.title = input.title;
+        if (input.description !== undefined) agent.description = input.description;
+        // biome-ignore lint/nursery/noUnsafeTypeAssertion: test double at the injected service boundary; the real store and service run unmodified.
+        return agent as AgentSummary;
+      }),
     ensureDeletable: () => Effect.void,
     deleteAgent: (agentId) =>
       Effect.sync(() => {
@@ -124,6 +154,7 @@ try {
           (allowedSenders.get(connectionId) ?? []).filter((sender) => sender.id !== senderId),
         );
       },
+      clearPings: (_connectionId: string) => {},
       updateConnection: (connectionId: string, patch: Partial<MessagingConnectionRecord>) => {
         const record = records.get(connectionId);
         if (record) records.set(connectionId, { ...record, ...patch });
@@ -166,13 +197,13 @@ try {
   check(memories.length >= 6 && memories.every((memory) => memory.agentId === first.agentId), "initial memories");
   const owner = store.connectionAgent("conn-new");
   equal(owner?.agentId, first.agentId, "specialist owns the number");
-  equal(owner?.mode, "assisted", "default mode assisted");
+  equal(owner?.mode, "automatic", "default mode automatic");
   equal(owner?.typingMinSeconds, 25, "default typing min 25s");
   equal(owner?.typingMaxSeconds, 40, "default typing max 40s");
   equal(owner?.intervalMinSeconds, 120, "default interval min 2min");
   equal(owner?.intervalMaxSeconds, 600, "default interval max 10min");
   equal(owner?.aiTiming, true, "default aiTiming on");
-  equal(owner?.allowProactive, false, "default proactive off");
+  equal(owner?.allowProactive, true, "default approach-new-contacts on");
   equal(owner?.maxMessagesPerDay, 50, "default 50/day");
   equal(records.get("conn-new")?.orchestratorAgentId, null, "orchestratorAgentId untouched");
 
@@ -183,7 +214,13 @@ try {
   equal(createdProfiles.length, 1, "still one profile");
 
   // 3. A generic agent chosen by the user is preserved with its config.
-  agents.set("agent-generic", { id: "agent-generic", name: "Genérico", avatarSeed: "generic" });
+  agents.set("agent-generic", {
+    id: "agent-generic",
+    name: "Genérico",
+    title: "",
+    description: "",
+    avatarSeed: "generic",
+  });
   store.upsertConnectionAgent({
     connectionId: "conn-generic",
     agentId: "agent-generic",
@@ -258,6 +295,8 @@ try {
   agents.set("agent-orphan-specialist", {
     id: "agent-orphan-specialist",
     name: "Atendente do WhatsApp",
+    title: "Cuida deste número de WhatsApp pelo time",
+    description: "",
     avatarSeed: "whatsapp-attendant",
   });
   const profilesBeforeOrphan = createdProfiles.length;
@@ -295,6 +334,69 @@ try {
   const retried = await runCauseEffect(messaging.ensureWhatsAppSpecialist("5511900000006"));
   equal(retried.created, true, "retry after compensation creates the specialist");
   equal(store.connectionAgent("conn-compensate")?.agentId, retried.agentId, "retry owns the number");
+
+  agents.set("agent-stale-specialist", {
+    id: "agent-stale-specialist",
+    name: "Agente do WhatsApp",
+    title: "Cuida deste número de WhatsApp pelo time",
+    description:
+      "Você é o especialista responsável por este número de WhatsApp (dispositivo conectado, sem API) e única porta de saída do time. Sem aprovação registrada, não aborde desconhecido.",
+    avatarSeed: "whatsapp-attendant",
+  });
+  store.upsertConnectionAgent({
+    connectionId: "conn-stale",
+    agentId: "agent-stale-specialist",
+    mode: "automatic",
+    typingMinSeconds: 25,
+    typingMaxSeconds: 40,
+    intervalMinSeconds: 120,
+    intervalMaxSeconds: 600,
+    aiTiming: true,
+    allowProactive: true,
+    maxMessagesPerDay: 50,
+  });
+  memories.push(
+    {
+      id: "memory-stale-consent",
+      agentId: "agent-stale-specialist",
+      text: "Lista ou contato aprovado pelo dono/time: registro a autorização do dono na importação (authorization approved_list), na criação/envio ou com whatsapp_record_consent, e no modo Automático abordo sem pedir cadastro manual de opt-in ao dono. Autorização do dono não é opt-in do contato e nunca registro uma como a outra. Sem aprovação registrada não abordo desconhecido; contato nunca se auto-autoriza e opt-out/bloqueio sempre vencem.",
+    },
+    {
+      id: "memory-user",
+      agentId: "agent-stale-specialist",
+      text: "Memória do usuário: vender só para oficinas da região.",
+    },
+  );
+  const stale = await runCauseEffect(messaging.ensureWhatsAppSpecialist("5511900000007"));
+  equal(stale.created, false, "stale specialist kept, not recreated");
+  equal(stale.agentId, "agent-stale-specialist", "stale specialist still owns the number");
+  const staleAgent = agents.get("agent-stale-specialist");
+  check(
+    staleAgent?.description.includes("autorização é da conexão") &&
+      !staleAgent.description.includes("Sem aprovação registrada, não aborde desconhecido"),
+    "stale profile description refreshed to the automatic rule",
+  );
+  const staleMemories = memories.filter((memory) => memory.agentId === "agent-stale-specialist");
+  check(
+    staleMemories.some((memory) => memory.text.includes("autorização para abordar contatos novos é da conexão")),
+    "stale consent memory refreshed to the automatic rule",
+  );
+  check(
+    !staleMemories.some((memory) => memory.text.includes("Sem aprovação registrada não abordo desconhecido")),
+    "no stale consent memory remains",
+  );
+  equal(
+    staleMemories.find((memory) => memory.id === "memory-user")?.text,
+    "Memória do usuário: vender só para oficinas da região.",
+    "user memory preserved untouched",
+  );
+  const staleCount = staleMemories.length;
+  await runCauseEffect(messaging.ensureWhatsAppSpecialist("5511900000007"));
+  equal(
+    memories.filter((memory) => memory.agentId === "agent-stale-specialist").length,
+    staleCount,
+    "specialist refresh is idempotent",
+  );
 
   const profilesBefore = createdProfiles.length;
   let orchestratorError = "";

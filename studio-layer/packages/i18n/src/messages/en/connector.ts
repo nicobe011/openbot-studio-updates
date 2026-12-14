@@ -519,9 +519,9 @@ export const messages = defineMessages("connector", {
     "Turn off the daily cap for this number. Opt-out, mode and rhythm still apply.",
   "connector.whatsappAgentMode.aiTiming": "Smart AI timing decision",
   "connector.whatsappAgentMode.aiTimingDescription": "The agent picks typing and wait times inside the limits above.",
-  "connector.whatsappAgentMode.allowProactive": "Allow proactive messages",
+  "connector.whatsappAgentMode.allowProactive": "Approach new contacts automatically",
   "connector.whatsappAgentMode.allowProactiveDescription":
-    "The agent can start a conversation with opted-in contacts, not only reply.",
+    "In Automatic mode the agent approaches new contacts without per-contact authorization. In Assisted mode each message waits for your approval. Opt-out and block always win.",
   "connector.whatsappAgentMode.invalid":
     "Check the pace: typing 25–40 seconds, waits 2–10 minutes, lowest not above highest.",
   "connector.whatsappAgentMode.save": "Save agent control",

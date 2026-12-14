@@ -390,7 +390,7 @@ try {
     check(automatic.intervalSeconds >= 120 && automatic.intervalSeconds <= 600, "job interval stays within 120-600s");
   });
 
-  step("proactive sends need the connection switch and recorded opt-in", () => {
+  step("automatic connection approaches unknown contacts, switch off still blocks", () => {
     const unknown = store.upsertContact({
       connectionId: "conn-a",
       agentId: "agent-a",
@@ -398,19 +398,16 @@ try {
       name: "No Consent",
     });
     equal(unknown.optInStatus, "unknown", "new contact starts without consent");
-    throwsCode(
-      () =>
-        store.enqueueSend({
-          agentId: "agent-a",
-          connectionId: "conn-a",
-          contactId: unknown.contactId,
-          body: "proactive",
-          idempotencyKey: "proactive-unknown",
-          proactive: true,
-        }),
-      "consent_required",
-      "proactive without opt-in is refused",
-    );
+    equal(unknown.ownerAuthorizedAt, null, "new contact has no per-contact authorization record");
+    const automaticUnknown = store.enqueueSend({
+      agentId: "agent-a",
+      connectionId: "conn-a",
+      contactId: unknown.contactId,
+      body: "proactive automatic",
+      idempotencyKey: "proactive-unknown",
+      proactive: true,
+    });
+    equal(automaticUnknown.status, "queued", "automatic mode approaches unknown contact with no record");
     const granted = store.recordConsent({
       agentId: "agent-a",
       connectionId: "conn-a",
@@ -696,7 +693,7 @@ try {
   });
 
   let campaignId = "";
-  step("campaign dedupes recipients, requires consent, approval, and pause cancels jobs", () => {
+  step("campaign dedupes recipients, automatic includes unknown, approval, and pause cancels jobs", () => {
     const grantedOne = store.upsertContact({
       connectionId: "conn-a",
       agentId: "agent-a",
@@ -732,16 +729,16 @@ try {
     });
     campaignId = created.campaign.campaignId;
     equal(created.campaign.status, "draft", "campaign starts as draft");
-    equal(created.added, 2, "only the two consented in-scope contacts are added once each");
+    equal(created.added, 3, "automatic campaign adds unknown in-scope contact too, once each");
     deepEqual(
       created.skipped.map((entry) => entry.reason).sort(),
-      ["consent_required", "out_of_scope"],
-      "no-consent and out-of-scope contacts are skipped with reasons",
+      ["out_of_scope"],
+      "only out-of-scope contact is skipped with reason",
     );
     const stats = store.campaignStats(campaignId);
-    equal(stats.total, 3, "campaign stats count pending and skipped recipients");
-    equal(stats.skipped, 1, "no-consent recipient stays recorded as skipped");
-    equal(stats.pending, 2, "recipients start pending");
+    equal(stats.total, 3, "campaign stats count recipients");
+    equal(stats.skipped ?? 0, 0, "no recipient is skipped for consent in automatic mode");
+    equal(stats.pending, 3, "recipients start pending");
     throwsCode(
       () => store.setCampaignStatus(campaignId, "paused"),
       "invalid_campaign_transition",
@@ -756,12 +753,12 @@ try {
     const startedJobs = store
       .listJobs({ connectionId: "conn-a", status: "queued" })
       .filter((job) => job.campaignId === campaignId);
-    equal(startedJobs.length, 2, "starting the campaign creates one send job per granted recipient");
+    equal(startedJobs.length, 3, "starting the campaign creates one send job per recipient");
     check(
       startedJobs.every((job) => job.body === "Tell opted-in contacts about the launch"),
       "campaign jobs carry the campaign message",
     );
-    equal(store.campaignStats(campaignId).queued, 2, "recipients move to queued when jobs are created");
+    equal(store.campaignStats(campaignId).queued, 3, "recipients move to queued when jobs are created");
     const campaignJob = store.enqueueSend({
       agentId: "agent-a",
       connectionId: "conn-a",
@@ -778,12 +775,12 @@ try {
       startedJobs.every((job) => store.job(job.jobId).status === "cancelled"),
       "pausing cancels the jobs created at start",
     );
-    equal(store.campaignStats(campaignId).pending, 2, "paused recipients return to pending");
+    equal(store.campaignStats(campaignId).pending, 3, "paused recipients return to pending");
     equal(store.setCampaignStatus(campaignId, "running").status, "running", "paused campaign resumes");
     equal(
       store.listJobs({ connectionId: "conn-a", status: "queued" }).filter((job) => job.campaignId === campaignId)
         .length,
-      2,
+      3,
       "resuming recreates the campaign jobs without duplicates",
     );
     equal(store.setCampaignStatus(campaignId, "completed").status, "completed", "campaign completes");
@@ -836,20 +833,19 @@ try {
     if (!owner) throw new Error("owner missing");
     const gate = waInboundGate(store, owner, { phone: "5511999990099", text: "Oi, quero saber mais" });
     equal(gate.wakeAgent, true, "new contact wakes the responsible agent");
-    equal(gate.contact.optInStatus, "unknown", "new contact starts without consent, so no proactive send");
+    equal(gate.contact.optInStatus, "unknown", "new contact starts without consent");
     check(gate.contact.lastMessageAt !== null, "new contact records the first message");
-    throwsCode(
-      () =>
-        store.enqueueSend({
-          agentId: "agent-a",
-          connectionId: "conn-a",
-          contactId: gate.contact.contactId,
-          body: "proactive hello",
-          idempotencyKey: "new-contact-proactive",
-          proactive: true,
-        }),
-      "consent_required",
-      "proactive send to a new contact still needs recorded opt-in",
+    equal(
+      store.enqueueSend({
+        agentId: "agent-a",
+        connectionId: "conn-a",
+        contactId: gate.contact.contactId,
+        body: "proactive hello",
+        idempotencyKey: "new-contact-proactive",
+        proactive: true,
+      }).status,
+      "queued",
+      "automatic proactive send to a new contact needs no per-contact record",
     );
     const reply = store.enqueueSend({
       agentId: "agent-a",
@@ -1053,8 +1049,8 @@ try {
       "agent-new",
       false,
     );
-    equal(autonomous.success, false, "autonomous proactive without opt-in is refused");
-    check(String(autonomous.data.error).includes("consent_required"), "refusal names consent_required");
+    equal(autonomous.success, true, "autonomous proactive to unknown sends in automatic mode");
+    equal((autonomous.data.job as { status: string }).status, "queued", "autonomous unknown send queues");
     const invalid = await callTool("whatsapp_send_message", { phone: "12345678", text: "Oi" }, "agent-new", true);
     equal(invalid.success, false, "invalid phone is refused");
     check(String(invalid.data.error).includes("inválido"), "invalid phone error is in Portuguese");
@@ -1701,7 +1697,7 @@ try {
       stats: Record<string, number>;
     };
     equal(campaign.campaign.status, "draft", "campaign starts as draft awaiting human approval");
-    equal(campaign.stats.skipped, 2, "unknown and opted-out recipients are skipped, not approached");
+    equal(campaign.stats.skipped, 1, "only opted-out recipient is skipped; assisted unknown waits for approval");
     check(
       store
         .listActivity({ agentId: "agent-team", connectionId: "conn-team" })
@@ -2217,16 +2213,16 @@ try {
       phone: "5511912340001",
       name: "Desconhecido",
     });
-    // The agent declaring proactive=false does not bypass the gate, and a
-    // generic person-requested turn does not liberate a contactId send.
+    // Declaring proactive=false does not change the derived kind; in
+    // automatic mode the connection authorization queues it anyway.
     const lying = await callTool(
       "whatsapp_send_message",
       { contactId: unknown.contactId, text: "Oi", proactive: false },
       "agent-hard",
       true,
     );
-    equal(lying.success, false, "declared proactive=false is ignored without inbound");
-    check(String(lying.data.error).includes("consent_required"), "derived proactive requires consent");
+    equal(lying.success, true, "automatic mode queues unknown contact without per-contact authorization");
+    equal((lying.data.job as { kind: string }).kind, "proactive", "derived proactive kind is honest");
     // Explicit phone+name in a person turn is the recorded authorization.
     const explicit = await callTool(
       "whatsapp_send_message",
@@ -2236,16 +2232,14 @@ try {
     );
     equal(explicit.success, true, "explicit phone+name user send queues");
     equal((explicit.data.job as { kind: string }).kind, "proactive", "explicit new-contact send is proactive");
-    // Phone without name is not an explicit authorization.
     const noName = await callTool("whatsapp_send_message", { phone: "11 91234-0003", text: "Oi" }, "agent-hard", true);
-    equal(noName.success, false, "phone without name does not liberate unknown contact");
-    // Allowlist: unknown contact with a queued job is deliverable; the
-    // unknown contact without a job is not.
+    equal(noName.success, true, "automatic mode sends to unknown phone without name or record");
+    // Allowlist: unknown contacts with queued jobs are deliverable.
     if (!db) throw new Error("db missing");
     const messagingStore = new MessagingStore({ connection: db } as never);
     const allowed = messagingStore.agentModeAllowedContacts("conn-hard").map((entry) => entry.phone);
     check(allowed.includes("5511912340002"), "unknown contact with queued job is in the allowlist");
-    check(!allowed.includes("5511912340001"), "unknown contact without job stays out of the allowlist");
+    check(allowed.includes("5511912340001"), "unknown contact with queued automatic job is in the allowlist");
     // Dedupe: same normalized body in the short window returns the same job.
     const granted = store.upsertContact({
       connectionId: "conn-hard",
@@ -2339,8 +2333,8 @@ try {
     });
     advanceSeconds(61);
     const fuResult = store.processDueFollowups();
-    check(fuResult.cancelled >= 1, "cold follow-up without opt-in is cancelled by the proactive gate");
-    equal(store.listJobs({ connectionId: "conn-hard-fu" }).length, 0, "cold follow-up sends nothing");
+    check(fuResult.executed >= 1, "cold follow-up executes in automatic mode with no record");
+    equal(store.listJobs({ connectionId: "conn-hard-fu" }).length, 1, "cold follow-up queues one job");
     // Report: outbound-only contact is contacted, not replied.
     const reportContact = store.upsertContact({
       connectionId: "conn-hard-fu",
@@ -3572,7 +3566,7 @@ try {
       contactIds: [eligible.contactId, listOnly.contactId],
     });
     equal(draft.campaign.status, "draft", "campaign starts as draft");
-    equal(draft.added, 1, "only the consented prospect is pending in the draft");
+    equal(draft.added, 2, "automatic draft includes unknown prospect too");
     check(
       store.contact(eligible.contactId).prospect && store.contact(listOnly.contactId).prospect,
       "draft campaign keeps every candidate outside the visible CRM",
@@ -3582,7 +3576,7 @@ try {
     equal(promoted.prospect, false, "campaign dispatch promotes the first real recipient");
     equal(promoted.stageId, stages[0]?.stageId, "campaign recipient starts in the initial stage");
     equal(promoted.lastMessageAt, null, "queued campaign job does not fake confirmed last activity");
-    equal(store.contact(listOnly.contactId).prospect, true, "skipped campaign candidate stays hidden");
+    equal(store.contact(listOnly.contactId).prospect, false, "automatic campaign dispatch promotes unknown recipient");
     const campaignJob = store
       .listJobs({ connectionId: "conn-s14", contactId: eligible.contactId })
       .find((job) => job.campaignId === draft.campaign.campaignId);
@@ -3617,8 +3611,8 @@ try {
       "agent-s14",
       false,
     );
-    equal(refused.success, false, "autonomous proactive send without consent is refused");
-    equal(store.contactByPhone("agent-s14", "conn-s14", "5511987650205"), null, "refused send leaves no ghost contact");
+    equal(refused.success, true, "autonomous proactive send to unknown queues in automatic mode");
+    check(store.contactByPhone("agent-s14", "conn-s14", "5511987650205") !== null, "real queued send creates the CRM contact");
     const finalRefused = waEnqueueFinalAnswer(store, owner, {
       phone: "5511987650206",
       name: "Final S14",
@@ -3940,7 +3934,7 @@ try {
   });
 
   await stepAsync(
-    "studio.15: owner authorization approaches approved leads, opt-out wins, mode stays in sync",
+    "studio.15/16: automatic approaches unknown leads, opt-out wins, mode stays in sync",
     async () => {
       store.upsertConnectionAgent({
         connectionId: "conn-s15",
@@ -3950,16 +3944,13 @@ try {
         allowProactive: true,
       });
 
-      const refused = await callTool(
+      const direct = await callTool(
         "whatsapp_send_message",
         { phone: "5511915550001", name: "Sem Autorização", text: "Olá!", proactive: true },
         "agent-s15",
       );
-      equal(refused.success, false, "unknown lead without authorization is refused");
-      check(
-        JSON.stringify(refused.data).includes("whatsapp_record_consent"),
-        "refusal orients to whatsapp_record_consent instead of a dead end",
-      );
+      equal(direct.success, true, "unknown lead with no record sends in automatic mode");
+      equal((direct.data.job as { status?: string } | undefined)?.status, "queued", "direct unknown send queues");
 
       const selfAuthorize = await callTool(
         "whatsapp_record_consent",
@@ -4009,7 +4000,7 @@ try {
       equal(authorizedIds.length, 2, "approved list import records authorization for both leads");
       equal(
         store.listContacts({ agentId: "agent-s15", connectionId: "conn-s15" }).length,
-        0,
+        1,
         "authorized prospects stay out of the CRM until a real send",
       );
 
@@ -4042,11 +4033,12 @@ try {
       equal((sent.data.job as { status?: string } | undefined)?.status, "queued", "send queues without approval");
       equal(sent.data.effectiveMode, "automatic", "send reports the automatic effective mode");
       const visible = store.listContacts({ agentId: "agent-s15", connectionId: "conn-s15" });
-      equal(visible.length, 1, "first real send brings the lead into the CRM");
-      equal(visible[0]?.prospect, false, "CRM lead is no longer a prospect");
-      check(visible[0]?.stageId !== null, "CRM lead lands on a pipeline stage");
-      check(visible[0]?.ownerAuthorizedAt !== null, "CRM lead keeps the owner authorization status");
-      equal(visible[0]?.optInStatus, "unknown", "CRM status stays honest: authorized by owner, not opt-in");
+      equal(visible.length, 2, "first real sends bring leads into the CRM");
+      const visibleFirst = visible.find((contact) => contact.contactId === first.contactId);
+      equal(visibleFirst?.prospect, false, "CRM lead is no longer a prospect");
+      check(visibleFirst?.stageId !== null, "CRM lead lands on a pipeline stage");
+      check(visibleFirst?.ownerAuthorizedAt !== null, "CRM lead keeps the owner authorization status");
+      equal(visibleFirst?.optInStatus, "unknown", "CRM status stays honest: authorized by owner, not opt-in");
 
       const second = store.scopedContact("agent-s15", "conn-s15", authorizedIds[1] ?? "");
       const campaign = store.createCampaign({
@@ -4183,6 +4175,44 @@ try {
       equal(offJob.status, "queued", "specific owner authorization passes even with proactive switch off");
     },
   );
+
+  step("studio.16: automatic is the connection authorization, no per-contact record", () => {
+    const auto = store.upsertConnectionAgent({ connectionId: "conn-s16", agentId: "agent-s16", mode: "automatic", aiTiming: false });
+    equal(auto.allowProactive, true, "automatic defaults approach-new-contacts on");
+    const unknown = store.upsertContact({ connectionId: "conn-s16", agentId: "agent-s16", phone: "5511916660001", name: "Novo" });
+    equal(unknown.ownerAuthorizedAt, null, "unknown has no authorization record");
+    equal(unknown.optInStatus, "unknown", "unknown has no opt-in");
+    equal(
+      store.enqueueSend({ agentId: "agent-s16", connectionId: "conn-s16", contactId: unknown.contactId, body: "Olá!", idempotencyKey: "s16-auto", proactive: true }).status,
+      "queued",
+      "automatic sends to unknown with no record and no owner question",
+    );
+    store.recordConsent({ agentId: "agent-s16", connectionId: "conn-s16", contactId: unknown.contactId, kind: "opt_out", source: "whatsapp_inbound" });
+    throwsCode(
+      () => store.enqueueSend({ agentId: "agent-s16", connectionId: "conn-s16", contactId: unknown.contactId, body: "de novo", idempotencyKey: "s16-optout", proactive: true }),
+      "contact_opted_out",
+      "opt-out blocks automatic approach",
+    );
+    store.upsertConnectionAgent({ connectionId: "conn-s16-assisted", agentId: "agent-s16-assisted", mode: "assisted", aiTiming: false, allowProactive: true });
+    const assistedContact = store.upsertContact({ connectionId: "conn-s16-assisted", agentId: "agent-s16-assisted", phone: "5511916660002", name: "Assistido" });
+    const waiting = store.enqueueSend({ agentId: "agent-s16-assisted", connectionId: "conn-s16-assisted", contactId: assistedContact.contactId, body: "Olá!", idempotencyKey: "s16-assisted", proactive: true });
+    equal(waiting.status, "awaiting_approval", "assisted unknown waits for human approval");
+    equal(store.approveJob(waiting.jobId, "owner").status, "queued", "assisted approval queues unknown send");
+    store.upsertConnectionAgent({ connectionId: "conn-s16-manual", agentId: "agent-s16-manual", mode: "manual", aiTiming: false, allowProactive: true });
+    const manualContact = store.upsertContact({ connectionId: "conn-s16-manual", agentId: "agent-s16-manual", phone: "5511916660003", name: "Manual" });
+    throwsCode(
+      () => store.enqueueSend({ agentId: "agent-s16-manual", connectionId: "conn-s16-manual", contactId: manualContact.contactId, body: "Olá!", idempotencyKey: "s16-manual", proactive: true }),
+      "manual_mode",
+      "manual never sends to unknown",
+    );
+    store.upsertConnectionAgent({ connectionId: "conn-s16-off", agentId: "agent-s16-off", mode: "automatic", aiTiming: false, allowProactive: false });
+    const offContact = store.upsertContact({ connectionId: "conn-s16-off", agentId: "agent-s16-off", phone: "5511916660004", name: "Desligado" });
+    throwsCode(
+      () => store.enqueueSend({ agentId: "agent-s16-off", connectionId: "conn-s16-off", contactId: offContact.contactId, body: "Olá!", idempotencyKey: "s16-off", proactive: true }),
+      "proactive_disabled",
+      "owner switch off blocks automatic approach",
+    );
+  });
 
   step("state persists after closing and reopening the database", () => {
     const before = store.overview("agent-a");

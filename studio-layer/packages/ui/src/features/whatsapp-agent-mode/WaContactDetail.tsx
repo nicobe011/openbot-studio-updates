@@ -342,9 +342,15 @@ export function WaContactDetail(props: {
       <div class="crm-side-body">
         <div class="wa-badges">
           <Badge
-            variant={contact().optInStatus === "granted" || waOwnerAuthorized(contact()) ? "secondary" : "outline"}
+            variant={
+              contact().optInStatus === "granted" ||
+              waOwnerAuthorized(contact()) ||
+              (connectionOwner()?.mode === "automatic" && connectionOwner()?.allowProactive)
+                ? "secondary"
+                : "outline"
+            }
           >
-            {t(waConsentKey(contact()))}
+            {t(waConsentKey(contact(), connectionOwner()))}
           </Badge>
           <Badge variant={effectiveMode() === "manual" ? "destructive" : "outline"}>
             {effectiveMode() ? t(WA_MODE_KEY[effectiveMode() as WaMode]) : t("crm.wa.mode.unknown")}
@@ -517,6 +523,7 @@ export function WaContactDetail(props: {
             </Show>
             <Show
               when={
+                !(connectionOwner()?.mode === "automatic" && connectionOwner()?.allowProactive) &&
                 !waOwnerAuthorized(contact()) &&
                 contact().optInStatus !== "granted" &&
                 contact().optInStatus !== "opted_out" &&

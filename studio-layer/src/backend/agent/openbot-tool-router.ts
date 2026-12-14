@@ -166,6 +166,8 @@ import {
 import { handleRoutineFlowTool, type RoutineFlowTools } from "../routine-flows/routine-flow-tools";
 import type { StoredStateFailure } from "../stored-state-effects";
 import { type VaultItems, vaultClosedText } from "../vault-items";
+import { waPhoneFromChannelId } from "../whatsapp-agent-mode/wa-gating";
+import type { WaAgentModeStore } from "../whatsapp-agent-mode/wa-store";
 import type { WorkflowMemberAccess } from "../workflows/workflow-access";
 import { WORKFLOW_ANSWER_TOOL } from "../workflows/workflow-answers";
 import {
@@ -175,7 +177,6 @@ import {
   WORKFLOW_TOOL_NAMES,
   type WorkflowTools,
 } from "../workflows/workflow-tools";
-import type { WaAgentModeStore } from "../whatsapp-agent-mode/wa-store";
 import {
   type AgentFolderGrants,
   type AgentFolderToolRequest,
@@ -334,7 +335,7 @@ import { unknownAgentMessage } from "./unknown-agent";
 import { handleUpdateAgentsTool } from "./update-agents-tool";
 import { READ_VIDEO_DEFAULT_FRAMES, readVideoToolSchema, type VideoReaderHost } from "./video-reader";
 import { visualPageText } from "./visual-page-text";
-import { WHATSAPP_AGENT_TOOL_NAMES, handleWhatsAppAgentTool } from "./whatsapp-agent-tools";
+import { handleWhatsAppAgentTool, WHATSAPP_AGENT_TOOL_NAMES } from "./whatsapp-agent-tools";
 
 const logger = createOpenBotLogger("openbot-tool-router");
 
@@ -2680,6 +2681,20 @@ export class OpenBotToolRouter {
         return openBotToolFailure(
           "WhatsApp Agent Mode tools do not work in a channel. Use them in your own OpenBot chat or in the WhatsApp conversation.",
         );
+      const externalLink = this.#messaging.store.linkForThread(executionThreadId);
+      const externalRecord = externalLink ? this.#messaging.store.connection(externalLink.connectionId) : null;
+      const externalPhone =
+        externalLink?.isDirect && externalRecord?.platform === "whatsapp"
+          ? waPhoneFromChannelId(externalLink.platformChannelId)
+          : null;
+      const externalScope =
+        externalLink && externalPhone && externalPhone !== externalRecord?.workspaceId
+          ? { connectionId: externalLink.connectionId, contactPhone: externalPhone }
+          : externalLink &&
+              externalRecord?.platform === "whatsapp" &&
+              (!externalLink.isDirect || externalPhone !== externalRecord.workspaceId)
+            ? { connectionId: externalLink.connectionId, contactPhone: "" }
+            : null;
       const whatsappResult = yield* handleWhatsAppAgentTool(
         params.tool,
         params.arguments,
@@ -2688,6 +2703,7 @@ export class OpenBotToolRouter {
         `${executionThreadId}:${params.turnId}:${params.callId}`,
         (text) => this.#hooks.redactMcp(text),
         this.#requestedByPerson(senderAgentId, params.turnId, executionThreadId),
+        externalScope,
       );
       if (whatsappResult) return whatsappResult;
     }

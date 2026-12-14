@@ -1,24 +1,25 @@
 import {
-  isWaAgentModeOverview,
-  isWaAgentModeConnectionAgentList,
+  isWaAgentModeActivityList,
+  isWaAgentModeCampaign,
+  isWaAgentModeCampaignList,
+  isWaAgentModeCampaignStats,
   isWaAgentModeConnectionAgent,
-  isWaAgentModeContactList,
+  isWaAgentModeConnectionAgentList,
   isWaAgentModeContact,
-  isWaAgentModeMemoryList,
+  isWaAgentModeContactList,
+  isWaAgentModeContactMessageList,
+  isWaAgentModeCreateCampaignResult,
+  isWaAgentModeDeleteContactsResult,
+  isWaAgentModeImportContactsCsvResult,
   isWaAgentModeMemory,
-  isWaAgentModeSendJobList,
-  isWaAgentModeSendJob,
-  isWaAgentModePipelineWithStagesList,
-  isWaAgentModePipelineWithStages,
+  isWaAgentModeMemoryList,
+  isWaAgentModeOverview,
   isWaAgentModePipelineStage,
   isWaAgentModePipelineStageList,
-  isWaAgentModeCampaignList,
-  isWaAgentModeCreateCampaignResult,
-  isWaAgentModeCampaign,
-  isWaAgentModeCampaignStats,
-  isWaAgentModeImportContactsCsvResult,
-  isWaAgentModeActivityList,
-  isWaAgentModeContactMessageList,
+  isWaAgentModePipelineWithStages,
+  isWaAgentModePipelineWithStagesList,
+  isWaAgentModeSendJob,
+  isWaAgentModeSendJobList,
 } from "@openbot/contracts/ipc";
 import { guardedDecoder } from "@openbot/contracts/ipc-decoding";
 
@@ -36,6 +37,10 @@ export const decodeWaAgentModeContactList = guardedDecoder(
   "WhatsApp Agent Mode ContactList response",
 );
 export const decodeWaAgentModeContact = guardedDecoder(isWaAgentModeContact, "WhatsApp Agent Mode Contact response");
+export const decodeWaAgentModeDeleteContactsResult = guardedDecoder(
+  isWaAgentModeDeleteContactsResult,
+  "WhatsApp Agent Mode DeleteContactsResult response",
+);
 export const decodeWaAgentModeMemoryList = guardedDecoder(
   isWaAgentModeMemoryList,
   "WhatsApp Agent Mode MemoryList response",

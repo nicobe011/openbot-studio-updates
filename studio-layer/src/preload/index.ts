@@ -451,7 +451,6 @@ import { decodeTerminalExit, decodeTerminalOutput, decodeTerminalSnapshot } from
 import { decodeVaultCodes, decodeVaultImportResult, decodeVaultSecret, decodeVaultState } from "./vault-decoding";
 import {
   decodeWaAgentModeActivityList,
-  decodeWaAgentModeContactMessageList,
   decodeWaAgentModeCampaign,
   decodeWaAgentModeCampaignList,
   decodeWaAgentModeCampaignStats,
@@ -459,7 +458,9 @@ import {
   decodeWaAgentModeConnectionAgentList,
   decodeWaAgentModeContact,
   decodeWaAgentModeContactList,
+  decodeWaAgentModeContactMessageList,
   decodeWaAgentModeCreateCampaignResult,
+  decodeWaAgentModeDeleteContactsResult,
   decodeWaAgentModeImportContactsCsvResult,
   decodeWaAgentModeMemory,
   decodeWaAgentModeMemoryList,
@@ -1078,6 +1079,7 @@ const openbotApi: OpenBotDesktopApi = {
     listContacts: decodeWaAgentModeContactList,
     upsertContact: decodeWaAgentModeContact,
     updateContact: decodeWaAgentModeContact,
+    deleteContacts: decodeWaAgentModeDeleteContactsResult,
     recordConsent: decodeWaAgentModeContact,
     listMemories: decodeWaAgentModeMemoryList,
     addMemory: decodeWaAgentModeMemory,

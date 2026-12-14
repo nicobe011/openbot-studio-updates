@@ -9,6 +9,8 @@ import {
   isWaAgentModeConnectionAgentInput,
   isWaAgentModeContact,
   isWaAgentModeContactInput,
+  isWaAgentModeDeleteContactsInput,
+  isWaAgentModeDeleteContactsResult,
   isWaAgentModeSendJobList,
   isWaAgentModeUpdateContactInput,
 } from "@openbot/contracts/ipc";
@@ -18,12 +20,16 @@ import {
 } from "@openbot/contracts/team-protocol/whatsapp-agent-mode-v1";
 import type { WAMessage } from "@openbot/whatsapp/baileys";
 import { Effect } from "effect";
-import { whatsappAttentionCount } from "../packages/ui/src/features/whatsapp-agent-mode/wa-model";
-import { handleWhatsAppAgentTool } from "../src/backend/agent/whatsapp-agent-tools";
+import {
+  waEffectiveMode as waUiEffectiveMode,
+  whatsappAttentionCount,
+} from "../packages/ui/src/features/whatsapp-agent-mode/wa-model";
+import { deliveryPromptInput, WHATSAPP_BRIDGE_MARKER } from "../src/backend/agent/delivery-content";
+import { handleWhatsAppAgentTool, WHATSAPP_AGENT_TOOL_NAMES } from "../src/backend/agent/whatsapp-agent-tools";
 import { messagingPromptText } from "../src/backend/messaging/messaging-prompt";
 import { MessagingStore } from "../src/backend/messaging/messaging-store";
 import { WhatsAppChatState } from "../src/backend/messaging/whatsapp/whatsapp-chats";
-import { whatsAppInbound } from "../src/backend/messaging/whatsapp/whatsapp-events";
+import { freshUpsert, whatsAppInbound } from "../src/backend/messaging/whatsapp/whatsapp-events";
 import { senderDecision } from "../src/backend/messaging/whatsapp/whatsapp-senders";
 import {
   whatsAppSpecialistMemories,
@@ -31,7 +37,12 @@ import {
   whatsAppSpecialistRename,
 } from "../src/backend/messaging/whatsapp/whatsapp-specialist";
 import { LATEST_SCHEMA_VERSION, migrateOpenBotDatabase } from "../src/backend/openbot-database-schema";
-import { waInboundGate } from "../src/backend/whatsapp-agent-mode/wa-gating";
+import {
+  waEnqueueFinalAnswer,
+  waInboundGate,
+  waPhoneFromAuthorId,
+  waPhoneFromChannelId,
+} from "../src/backend/whatsapp-agent-mode/wa-gating";
 import {
   chooseTiming,
   deleteWaAgentData,
@@ -40,13 +51,13 @@ import {
   WaAgentModeStore,
   waDayBounds,
 } from "../src/backend/whatsapp-agent-mode/wa-store";
-import { WaAgentModeError } from "../src/backend/whatsapp-agent-mode/wa-types";
+import { WaAgentModeError, waEffectiveMode } from "../src/backend/whatsapp-agent-mode/wa-types";
 import {
   parseWaAgentModeConnectionAgent,
   parseWaAgentModeContact,
   parseWaAgentModeUpdateContact,
 } from "../src/main/ipc/whatsapp-agent-mode-inputs";
-import { createWaAgentModeDispatcher } from "../src/main/whatsapp-agent-mode-dispatcher";
+import { createWaAgentModeDispatcher, WA_TRANSIENT_MAX_ATTEMPTS } from "../src/main/whatsapp-agent-mode-dispatcher";
 import { createWaAgentModeOperations } from "../src/main/whatsapp-agent-mode-service";
 
 const OUT = resolve(import.meta.dirname, "../.openbot-build/whatsapp-agent-mode-e2e");
@@ -151,7 +162,7 @@ try {
   const store = newStore(db);
 
   step("migrations reach the latest version with the WhatsApp Agent Mode tables", () => {
-    check(LATEST_SCHEMA_VERSION >= 79, "latest schema version includes the hardening migration");
+    check(LATEST_SCHEMA_VERSION >= 81, "latest schema version includes prospects and opt-out suppression");
     const version = db?.prepare("SELECT max(version) AS version FROM schema_migrations").get() as { version: number };
     equal(version.version, LATEST_SCHEMA_VERSION, "schema_migrations records the latest version");
     const tables = (
@@ -171,6 +182,7 @@ try {
         "wa_consent_events",
         "wa_contact_memories",
         "wa_contacts",
+        "wa_opt_out_suppressions",
         "wa_pipeline_stages",
         "wa_pipelines",
         "wa_send_jobs",
@@ -1191,9 +1203,49 @@ try {
       "agent-new",
     );
     equal(created.success, true, "create contact succeeds");
-    const contact = created.data.contact as { contactId: string; optInStatus: string; segment: string };
+    const contact = created.data.contact as {
+      contactId: string;
+      optInStatus: string;
+      segment: string;
+      prospect: boolean;
+      stageId: string | null;
+      lastMessageAt: string | null;
+    };
     equal(contact.optInStatus, "unknown", "created contact has no consent");
     equal(contact.segment, "Varejo", "segment was recorded");
+    equal(contact.prospect, true, "agent-created candidate is a hidden prospect");
+    equal(contact.stageId, null, "prospect has no invented stage");
+    equal(contact.lastMessageAt, null, "prospect has no invented last activity");
+    check(
+      !store
+        .listContacts({ agentId: "agent-new", connectionId: "conn-new" })
+        .some((entry) => entry.contactId === contact.contactId),
+      "prospect does not appear in the visible CRM list",
+    );
+    const prematureMove = await callTool(
+      "whatsapp_move_contact_stage",
+      { contactId: contact.contactId, stageName: "Interessado" },
+      "agent-new",
+    );
+    equal(prematureMove.success, false, "prospect stage move is refused before a real conversation");
+    check(String(prematureMove.data.error).includes("contact_prospect"), "prospect refusal code is stable");
+    const firstSend = await callTool(
+      "whatsapp_send_message",
+      { phone: "11 95555-7777", name: "Loja Central", text: "Olá, Loja Central!" },
+      "agent-new",
+      true,
+    );
+    equal(firstSend.success, true, "first real send to the prospect succeeds");
+    const promoted = store.contact(contact.contactId);
+    equal(promoted.prospect, false, "first queued send promotes the prospect into the CRM");
+    equal(promoted.stageId, stages[0]?.stageId, "promoted contact starts in the initial stage");
+    equal(promoted.lastMessageAt, null, "queued send does not fake confirmed last activity");
+    check(
+      store
+        .listContacts({ agentId: "agent-new", connectionId: "conn-new" })
+        .some((entry) => entry.contactId === contact.contactId),
+      "promoted contact appears in the visible CRM list",
+    );
     const moved = await callTool(
       "whatsapp_move_contact_stage",
       { contactId: contact.contactId, stageName: "Interessado" },
@@ -2987,6 +3039,889 @@ try {
       null,
       "custom specialist name and title are never renamed",
     );
+  });
+
+  await stepAsync(
+    "studio.13: restrictive mode, daily uncertain, orphan migration, external scope, presence gates",
+    async () => {
+      nowMs = Date.parse("2026-12-12T15:00:00.000Z");
+      equal(
+        waEffectiveMode("assisted", "automatic"),
+        "assisted",
+        "automatic override does not loosen assisted connection",
+      );
+      equal(waEffectiveMode("manual", "automatic"), "manual", "automatic override does not loosen manual connection");
+      equal(waEffectiveMode("automatic", "manual"), "manual", "manual override tightens automatic connection");
+      equal(waEffectiveMode("assisted", null), "assisted", "no override keeps connection mode");
+      equal(waUiEffectiveMode("manual", "automatic"), "manual", "CRM badge mode mirrors the restrictive rule");
+      check(
+        whatsAppSpecialistProfile().description.includes("[[openbot:whatsapp-bridge]]"),
+        "specialist profile carries the channel bridge marker",
+      );
+      check(
+        whatsAppSpecialistMemories().some((memory) => memory.includes("[[openbot:whatsapp-bridge]]")),
+        "specialist memory carries the channel bridge marker",
+      );
+
+      const s13Path = join(root, "studio13.db");
+      const s13Db = new DatabaseSync(s13Path);
+      try {
+        migrateOpenBotDatabase(s13Db);
+        const s13 = newStore(s13Db);
+        const assisted = s13.upsertConnectionAgent({
+          connectionId: "conn-s13-assisted",
+          agentId: "agent-s13",
+          mode: "assisted",
+          aiTiming: false,
+          allowProactive: true,
+        });
+        const contactA = s13.upsertContact({
+          connectionId: "conn-s13-assisted",
+          agentId: "agent-s13",
+          phone: "5511912340070",
+          name: "Origem",
+          optInStatus: "granted",
+          optInSource: "form",
+        });
+        s13.updateContact("agent-s13", "conn-s13-assisted", contactA.contactId, { modeOverride: "automatic" });
+        const contactB = s13.upsertContact({
+          connectionId: "conn-s13-assisted",
+          agentId: "agent-s13",
+          phone: "5511912340071",
+          name: "Outro",
+          optInStatus: "granted",
+          optInSource: "form",
+        });
+        equal(
+          s13.effectiveMode(assisted, s13.contact(contactA.contactId)),
+          "assisted",
+          "store effective mode is the restrictive one",
+        );
+        const assistedJob = s13.enqueueSend({
+          agentId: "agent-s13",
+          connectionId: "conn-s13-assisted",
+          contactId: contactA.contactId,
+          body: "precisa aprovar",
+          idempotencyKey: "s13-assisted",
+          proactive: true,
+        });
+        equal(
+          assistedJob.status,
+          "awaiting_approval",
+          "automatic override still waits for approval on assisted connection",
+        );
+        s13.cancelJob(assistedJob.jobId, "test_cleanup");
+
+        const manual = s13.upsertConnectionAgent({
+          connectionId: "conn-s13-manual",
+          agentId: "agent-s13-manual",
+          mode: "manual",
+          aiTiming: false,
+          allowProactive: true,
+        });
+        const manualContact = s13.upsertContact({
+          connectionId: "conn-s13-manual",
+          agentId: "agent-s13-manual",
+          phone: "5511912340072",
+          optInStatus: "granted",
+          optInSource: "form",
+        });
+        s13.updateContact("agent-s13-manual", "conn-s13-manual", manualContact.contactId, {
+          modeOverride: "automatic",
+        });
+        equal(
+          s13.effectiveMode(manual, s13.contact(manualContact.contactId)),
+          "manual",
+          "manual connection wins over automatic override",
+        );
+        throwsCode(
+          () =>
+            s13.enqueueSend({
+              agentId: "agent-s13-manual",
+              connectionId: "conn-s13-manual",
+              contactId: manualContact.contactId,
+              body: "não sai",
+              idempotencyKey: "s13-manual",
+              proactive: true,
+            }),
+          "manual_mode",
+          "manual connection refuses send despite automatic override",
+        );
+
+        s13.upsertConnectionAgent({
+          connectionId: "conn-s13-daily",
+          agentId: "agent-s13-daily",
+          mode: "automatic",
+          aiTiming: false,
+          allowProactive: true,
+          maxMessagesPerDay: 1,
+        });
+        const dailyContact = s13.upsertContact({
+          connectionId: "conn-s13-daily",
+          agentId: "agent-s13-daily",
+          phone: "5511912340073",
+          optInStatus: "granted",
+          optInSource: "form",
+        });
+        const oldJob = s13.enqueueSend({
+          agentId: "agent-s13-daily",
+          connectionId: "conn-s13-daily",
+          contactId: dailyContact.contactId,
+          body: "antiga incerta",
+          idempotencyKey: "s13-daily-old",
+          proactive: true,
+        });
+        advanceSeconds(3600);
+        const claimedOld = s13.claimDueJobs(10).filter((job) => job.jobId === oldJob.jobId);
+        equal(claimedOld.length, 1, "first daily job claims");
+        s13.completeJob(oldJob.jobId, "uncertain", "whatsapp_post_unconfirmed");
+        s13Db
+          .prepare("UPDATE wa_send_jobs SET created_at = ?, updated_at = ? WHERE job_id = ?")
+          .run(
+            new Date(nowMs - 2 * 24 * 3600_000).toISOString(),
+            new Date(nowMs - 2 * 24 * 3600_000).toISOString(),
+            oldJob.jobId,
+          );
+        const todayJob = s13.enqueueSend({
+          agentId: "agent-s13-daily",
+          connectionId: "conn-s13-daily",
+          contactId: dailyContact.contactId,
+          body: "de hoje",
+          idempotencyKey: "s13-daily-today",
+          proactive: true,
+        });
+        advanceSeconds(3600);
+        const claimedToday = s13.claimDueJobs(10).filter((job) => job.jobId === todayJob.jobId);
+        equal(claimedToday.length, 1, "old uncertain job does not block today's daily limit");
+        s13.completeJob(todayJob.jobId, "uncertain", "whatsapp_post_unconfirmed");
+        throwsCode(
+          () =>
+            s13.enqueueSend({
+              agentId: "agent-s13-daily",
+              connectionId: "conn-s13-daily",
+              contactId: dailyContact.contactId,
+              body: "passou do teto",
+              idempotencyKey: "s13-daily-blocked",
+              proactive: true,
+            }),
+          "daily_limit",
+          "today's uncertain job still counts against the daily limit",
+        );
+
+        s13.upsertConnectionAgent({
+          connectionId: "conn-s13-orphan",
+          agentId: "agent-s13-old",
+          mode: "automatic",
+          aiTiming: false,
+          allowProactive: true,
+        });
+        const orphanContact = s13.upsertContact({
+          connectionId: "conn-s13-orphan",
+          agentId: "agent-s13-old",
+          phone: "5511912340074",
+          name: "Órfão",
+          optInStatus: "granted",
+          optInSource: "form",
+        });
+        s13.addMemory({
+          agentId: "agent-s13-old",
+          connectionId: "conn-s13-orphan",
+          contactId: orphanContact.contactId,
+          kind: "fact",
+          content: "memória órfã",
+        });
+        s13.recordConsent({
+          agentId: "agent-s13-old",
+          connectionId: "conn-s13-orphan",
+          contactId: orphanContact.contactId,
+          kind: "opt_in",
+          source: "form",
+        });
+        const orphanJob = s13.enqueueSend({
+          agentId: "agent-s13-old",
+          connectionId: "conn-s13-orphan",
+          contactId: orphanContact.contactId,
+          body: "fila órfã",
+          idempotencyKey: "s13-orphan",
+          proactive: true,
+        });
+        const orphanCampaign = s13.createCampaign({
+          connectionId: "conn-s13-orphan",
+          agentId: "agent-s13-old",
+          name: "Órfã",
+          objective: "oi",
+          contactIds: [orphanContact.contactId],
+        }).campaign;
+        s13Db.prepare("DELETE FROM wa_connection_agents WHERE connection_id = 'conn-s13-orphan'").run();
+        s13.upsertConnectionAgent({
+          connectionId: "conn-s13-orphan",
+          agentId: "agent-s13-new",
+          mode: "automatic",
+          aiTiming: false,
+          allowProactive: true,
+        });
+        equal(
+          s13.scopedContact("agent-s13-new", "conn-s13-orphan", orphanContact.contactId).agentId,
+          "agent-s13-new",
+          "orphan contact migrates to the new owner",
+        );
+        equal(
+          s13.listMemories("agent-s13-new", "conn-s13-orphan", orphanContact.contactId)[0]?.content,
+          "memória órfã",
+          "orphan memory migrates to the new owner",
+        );
+        equal(s13.job(orphanJob.jobId).agentId, "agent-s13-new", "orphan job migrates to the new owner");
+        equal(s13.campaign(orphanCampaign.campaignId).agentId, "agent-s13-new", "orphan campaign migrates");
+        const consentRows = s13Db
+          .prepare(
+            "SELECT count(*) AS total FROM wa_consent_events WHERE connection_id = 'conn-s13-orphan' AND agent_id = 'agent-s13-new'",
+          )
+          .get() as { total: number };
+        check(consentRows.total >= 1, "orphan consent migrates to the new owner");
+
+        let scopeCall = 0;
+        const callScoped = async (
+          tool: string,
+          args: Record<string, unknown>,
+          scope: { connectionId: string; contactPhone: string } | null,
+        ) => {
+          scopeCall += 1;
+          const result = await Effect.runPromise(
+            handleWhatsAppAgentTool(
+              tool,
+              args,
+              s13,
+              "agent-s13",
+              `s13-scope-${scopeCall}`,
+              (text) => text,
+              false,
+              scope,
+            ),
+          );
+          if (!result) throw new Error(`tool ${tool} returned null`);
+          return { success: result.success, text: result.contentItems[0]?.text ?? "" };
+        };
+        const scope = { connectionId: "conn-s13-assisted", contactPhone: "5511912340070" };
+        const ownRead = await callScoped("whatsapp_get_contact", { contactId: contactA.contactId }, scope);
+        equal(ownRead.success, true, "external thread reads its origin contact");
+        const otherRead = await callScoped("whatsapp_get_contact", { contactId: contactB.contactId }, scope);
+        equal(otherRead.success, false, "external thread cannot read another contact");
+        check(otherRead.text.includes("contact_out_of_scope"), "other-contact read is refused out of scope");
+        const scopedList = await callScoped("whatsapp_list_contacts", {}, scope);
+        const listed = (JSON.parse(scopedList.text) as { contacts: Array<{ contactId: string }> }).contacts;
+        deepEqual(
+          listed.map((entry) => entry.contactId),
+          [contactA.contactId],
+          "external list shows only the origin contact",
+        );
+        const scopedImport = await callScoped(
+          "whatsapp_import_contacts",
+          { contacts: [{ phone: "5511912340075" }] },
+          scope,
+        );
+        equal(scopedImport.success, false, "external thread cannot import contacts");
+        const scopedSendOther = await callScoped(
+          "whatsapp_send_message",
+          { phone: "5511912340071", name: "Outro", text: "oi" },
+          scope,
+        );
+        equal(scopedSendOther.success, false, "external thread cannot send to another number");
+        const scopedReport = await callScoped("whatsapp_operation_report", {}, scope);
+        equal(scopedReport.success, false, "external thread cannot read the operation report");
+        const broadRead = await callScoped("whatsapp_get_contact", { contactId: contactB.contactId }, null);
+        equal(broadRead.success, true, "own chat keeps broad access");
+
+        const nowIso = new Date(nowMs).toISOString();
+        s13Db
+          .prepare(
+            `INSERT INTO projection_messaging_connections
+           (connection_id, platform, workspace_id, workspace_name, enabled, orchestrator_agent_id, created_at, updated_at)
+           VALUES ('conn-s13-panel', 'whatsapp', '5511900000088', 'Panel', 1, 'agent-orchestrator', ?, ?)`,
+          )
+          .run(nowIso, nowIso);
+        s13Db
+          .prepare(
+            `INSERT INTO projection_messaging_pings
+           (connection_id, platform_channel_id, thread_key, user_id, agent_id, text, created_at)
+           VALUES ('conn-s13-panel', '5511912340070@s.whatsapp.net', 'dm', '5511912340070', 'agent-orchestrator', 'oi', ?)`,
+          )
+          .run(nowIso);
+        const converted: string[] = [];
+        const panelOps = createWaAgentModeOperations(s13, (connectionId) => converted.push(connectionId));
+        panelOps.upsertConnectionAgent({
+          connectionId: "5511900000088",
+          agentId: "agent-s13-panel",
+          mode: "automatic",
+        });
+        deepEqual(converted, ["conn-s13-panel"], "panel conversion fires the intent hook with the real connection id");
+        const pingRows = s13Db
+          .prepare("SELECT count(*) AS total FROM projection_messaging_pings WHERE connection_id = 'conn-s13-panel'")
+          .get() as { total: number };
+        equal(pingRows.total, 0, "panel conversion clears mode-2 pairings");
+
+        s13.upsertConnectionAgent({
+          connectionId: "conn-s13-presence",
+          agentId: "agent-s13-presence",
+          mode: "automatic",
+          aiTiming: false,
+          allowProactive: true,
+        });
+        const presenceContact = s13.upsertContact({
+          connectionId: "conn-s13-presence",
+          agentId: "agent-s13-presence",
+          phone: "5511912340076",
+          optInStatus: "granted",
+          optInSource: "form",
+        });
+        const presenceJob = s13.enqueueSend({
+          agentId: "agent-s13-presence",
+          connectionId: "conn-s13-presence",
+          contactId: presenceContact.contactId,
+          body: "digitando",
+          idempotencyKey: "s13-presence",
+          proactive: true,
+        });
+        const events: string[] = [];
+        const dispatcher = createWaAgentModeDispatcher({
+          store: s13,
+          now: () => nowMs,
+          presence: (_connectionId, placeId, state) =>
+            Effect.sync(() => {
+              events.push(`${state}:${placeId}`);
+            }),
+          post: () => Effect.succeed({ posted: true as const }),
+          warn: () => {},
+        });
+        await dispatcher.tick();
+        check(events.includes("composing:5511912340076@s.whatsapp.net"), "composing inside the typing window");
+        s13.cancelJob(presenceJob.jobId, "test_cancel");
+        await dispatcher.tick();
+        check(events.includes("paused:5511912340076@s.whatsapp.net"), "paused sent when the typing job is cancelled");
+
+        const gatedJob = s13.enqueueSend({
+          agentId: "agent-s13-presence",
+          connectionId: "conn-s13-presence",
+          contactId: presenceContact.contactId,
+          body: "não digita",
+          idempotencyKey: "s13-presence-gated",
+          proactive: true,
+        });
+        s13Db.prepare("UPDATE wa_contacts SET paused = 1 WHERE contact_id = ?").run(presenceContact.contactId);
+        const eventsBeforeGate = events.length;
+        await dispatcher.tick();
+        equal(
+          events.slice(eventsBeforeGate).filter((event) => event === "composing:5511912340076@s.whatsapp.net").length,
+          0,
+          "no composing when the contact gate closed",
+        );
+        s13Db.prepare("UPDATE wa_contacts SET paused = 0 WHERE contact_id = ?").run(presenceContact.contactId);
+        s13.cancelJob(gatedJob.jobId, "test_cleanup");
+
+        const retryJobRow = s13.enqueueSend({
+          agentId: "agent-s13-presence",
+          connectionId: "conn-s13-presence",
+          contactId: presenceContact.contactId,
+          body: "retry",
+          idempotencyKey: "s13-retry",
+          proactive: true,
+        });
+        s13Db
+          .prepare("UPDATE wa_send_jobs SET status = 'sending', attempts = 5 WHERE job_id = ?")
+          .run(retryJobRow.jobId);
+        const retried = s13.retryJob(retryJobRow.jobId, "not_connected", WA_TRANSIENT_MAX_ATTEMPTS);
+        equal(retried.status, "queued", "transient disconnect past five attempts requeues instead of failing");
+        check(WA_TRANSIENT_MAX_ATTEMPTS >= 50, "transient attempt cap is far above the old five");
+        s13Db
+          .prepare("UPDATE wa_send_jobs SET status = 'sending', attempts = 5 WHERE job_id = ?")
+          .run(retryJobRow.jobId);
+        equal(
+          s13.retryJob(retryJobRow.jobId, "not_connected").status,
+          "failed",
+          "default cap still bounds generic retries",
+        );
+      } finally {
+        s13Db.close();
+      }
+    },
+  );
+
+  step("studio.13: channel bridge note authorizes import and draft, normal note does not", () => {
+    const frame = (text: string) =>
+      deliveryPromptInput(
+        {
+          delivery: {
+            id: "delivery-bridge",
+            messageId: "message-bridge",
+            recipientAgentId: "agent-s13",
+            sender: { kind: "agent", agentId: "agent-s13" },
+            text,
+            attachments: [],
+            replyToMessageId: null,
+            status: "queued",
+            position: 1,
+            turnId: null,
+            error: null,
+            createdAt: new Date(nowMs).toISOString(),
+          },
+          managedAttachments: [],
+          senderChannelId: "channel-1",
+        },
+        {
+          agentNames: new Map([["agent-s13", "Agente do WhatsApp"]]),
+          snapshot: { agentId: "agent-s13", threadId: null, activeTurnId: null, revision: 0, messages: [] },
+          routineRun: null,
+        },
+      )
+        .map((item) => ("text" in item ? item.text : ""))
+        .join("\n");
+    const bridge = frame(
+      `${WHATSAPP_BRIDGE_MARKER}\nLista: Empresa Um 5511912340070. Importe e crie campanha rascunho.`,
+    );
+    check(bridge.includes("Execute the bridge work"), "bridge note framing authorizes executing the import");
+    check(bridge.includes("whatsapp_import_contacts"), "bridge framing names the import tool");
+    check(bridge.includes("does not authorize sending"), "bridge framing still forbids sending and campaign start");
+    check(!bridge.includes(WHATSAPP_BRIDGE_MARKER), "bridge marker is stripped from the framed note");
+    const normal = frame("Atualização do canal: pesquisa terminou.");
+    check(normal.includes("do not do it again here"), "normal channel note keeps the report-only framing");
+    check(!normal.includes("Execute the bridge work"), "normal channel note does not authorize bridge work");
+  });
+
+  await stepAsync("studio.14: prospects stay out of the CRM until a real conversation, delete is safe", async () => {
+    const owner = store.upsertConnectionAgent({
+      connectionId: "conn-s14",
+      agentId: "agent-s14",
+      mode: "automatic",
+      aiTiming: false,
+      allowProactive: true,
+    });
+    const { stages } = store.createPipeline({
+      name: "Funil S14",
+      agentId: "agent-s14",
+      connectionId: "conn-s14",
+      stages: [{ name: "Novo S14" }, { name: "Interessado S14" }],
+    });
+    const imported = store.importContactsList({
+      connectionId: "conn-s14",
+      agentId: "agent-s14",
+      objective: "Lista de negócios locais",
+      contacts: [
+        { name: "Campanha Loja", phone: "5511987650201", company: "Campanha Loja", notes: "dor: fila" },
+        { name: "Só Lista", phone: "5511987650202", company: "Só Lista" },
+      ],
+    });
+    equal(imported.created.length, 2, "list import registers both candidates");
+    const eligible = imported.created[0];
+    const listOnly = imported.created[1];
+    if (!eligible || !listOnly) throw new Error("imported prospects missing");
+    check(
+      imported.created.every(
+        (contact) => contact.prospect && contact.stageId === null && contact.lastMessageAt === null,
+      ),
+      "list candidates are hidden prospects with no invented stage or last activity",
+    );
+    equal(
+      store.listContacts({ agentId: "agent-s14", connectionId: "conn-s14" }).length,
+      0,
+      "prospects are absent from the visible CRM list",
+    );
+    equal(store.overview("agent-s14").contacts, 0, "prospects are absent from CRM metrics");
+    deepEqual(
+      store.operationReport({ agentId: "agent-s14", connectionId: "conn-s14" }).byStage,
+      {},
+      "prospects are absent from stage metrics",
+    );
+    check(
+      store
+        .listActivity({ agentId: "agent-s14", connectionId: "conn-s14", contactId: eligible.contactId })
+        .some(
+          (entry) =>
+            entry.kind === "contact_created" && entry.detail.source === "import" && entry.detail.prospect === true,
+        ),
+      "contact_created records the import origin and prospect state",
+    );
+    const listed = await callTool("whatsapp_list_contacts", {}, "agent-s14");
+    equal((listed.data.contacts as unknown[]).length, 0, "agent list tool does not expose researched prospects");
+
+    store.recordConsent({
+      agentId: "agent-s14",
+      connectionId: "conn-s14",
+      contactId: eligible.contactId,
+      kind: "opt_in",
+      source: "form",
+    });
+    const draft = store.createCampaign({
+      connectionId: "conn-s14",
+      agentId: "agent-s14",
+      name: "Locais S14",
+      objective: "Oi {nome}, tudo bem?",
+      contactIds: [eligible.contactId, listOnly.contactId],
+    });
+    equal(draft.campaign.status, "draft", "campaign starts as draft");
+    equal(draft.added, 1, "only the consented prospect is pending in the draft");
+    check(
+      store.contact(eligible.contactId).prospect && store.contact(listOnly.contactId).prospect,
+      "draft campaign keeps every candidate outside the visible CRM",
+    );
+    store.setCampaignStatus(draft.campaign.campaignId, "running", "owner");
+    const promoted = store.contact(eligible.contactId);
+    equal(promoted.prospect, false, "campaign dispatch promotes the first real recipient");
+    equal(promoted.stageId, stages[0]?.stageId, "campaign recipient starts in the initial stage");
+    equal(promoted.lastMessageAt, null, "queued campaign job does not fake confirmed last activity");
+    equal(store.contact(listOnly.contactId).prospect, true, "skipped campaign candidate stays hidden");
+    const campaignJob = store
+      .listJobs({ connectionId: "conn-s14", contactId: eligible.contactId })
+      .find((job) => job.campaignId === draft.campaign.campaignId);
+    check(campaignJob !== undefined && campaignJob.status === "queued", "campaign dispatch creates a real queued job");
+    if (!campaignJob) throw new Error("campaign job missing");
+    store.completeJob(campaignJob.jobId, "sent");
+    equal(
+      store.contact(eligible.contactId).lastMessageAt,
+      new Date(nowMs).toISOString(),
+      "confirmed send writes the real last activity",
+    );
+
+    const inbound = waInboundGate(store, owner, {
+      phone: "5511987650204",
+      text: "Oi, quero saber mais",
+      name: "Inbound",
+    });
+    equal(inbound.wakeAgent, true, "unknown notify sender wakes the specialist");
+    equal(inbound.contact.prospect, false, "real inbound appears in the CRM");
+    equal(inbound.contact.stageId, stages[0]?.stageId, "real inbound starts in the initial stage");
+    equal(inbound.contact.lastMessageAt, new Date(nowMs).toISOString(), "real inbound writes last activity");
+    check(
+      store
+        .listActivity({ agentId: "agent-s14", connectionId: "conn-s14", contactId: inbound.contact.contactId })
+        .some((entry) => entry.kind === "contact_created" && entry.detail.source === "inbound"),
+      "contact_created records the inbound origin",
+    );
+
+    const refused = await callTool(
+      "whatsapp_send_message",
+      { phone: "11 98765-0205", name: "Sem Consentimento S14", text: "Oi" },
+      "agent-s14",
+      false,
+    );
+    equal(refused.success, false, "autonomous proactive send without consent is refused");
+    equal(store.contactByPhone("agent-s14", "conn-s14", "5511987650205"), null, "refused send leaves no ghost contact");
+    const finalRefused = waEnqueueFinalAnswer(store, owner, {
+      phone: "5511987650206",
+      name: "Final S14",
+      body: "Oi",
+      idempotencyKey: "s14-final-refused",
+    });
+    equal(finalRefused.status, "suppressed", "final answer without a real conversation gate is suppressed");
+    equal(
+      store.contactByPhone("agent-s14", "conn-s14", "5511987650206"),
+      null,
+      "suppressed final answer leaves no ghost contact",
+    );
+
+    const openedAt = nowMs;
+    const at = (seconds: number): WAMessage =>
+      ({
+        key: { remoteJid: "5511987650204@s.whatsapp.net", id: "S14" },
+        message: { conversation: "oi" },
+        messageTimestamp: seconds,
+      }) as WAMessage;
+    const window = { openedAt, synced: true, now: openedAt + 10 * 60_000 };
+    equal(
+      freshUpsert("append", at(Math.floor(openedAt / 1000) - 1800), window),
+      false,
+      "old append before connection opening is history-only",
+    );
+    equal(
+      freshUpsert("append", at(Math.floor(openedAt / 1000) - 300), window),
+      true,
+      "held append still reaches general messaging",
+    );
+    equal(
+      freshUpsert("append", at(Math.floor(openedAt / 1000) + 60), window),
+      true,
+      "append after connection opening is live",
+    );
+    equal(freshUpsert("notify", at(Math.floor(openedAt / 1000) - 3600), window), true, "notify is live");
+    equal(
+      freshUpsert("prepend", at(Math.floor(openedAt / 1000) + 60), window),
+      false,
+      "unknown upsert type is not live",
+    );
+    const appendEvent = await whatsAppInbound(
+      {
+        key: { remoteJid: "5511987650204@s.whatsapp.net", fromMe: false, id: "S14-APPEND" },
+        message: { conversation: "oi do histórico" },
+        messageTimestamp: Math.floor(openedAt / 1000) - 300,
+        pushName: "Inbound",
+      } as WAMessage,
+      {
+        me: { number: "5511987650299", lid: null },
+        openedAt,
+        now: openedAt + 5 * 60_000,
+        rules: {
+          ownNumber: false,
+          agentControlled: true,
+          agentBlocked: new Set<string>(),
+          contacts: new Map<string, string>(),
+          groups: new Set<string>(),
+          readOnly: new Set<string>(),
+          everyMessage: new Set<string>(),
+        },
+        chats: new WhatsAppChatState(),
+        isOwnPost: () => false,
+        threadOf: () => null,
+        numberForLid: async () => null,
+        upsertType: "append",
+      },
+    );
+    equal(appendEvent?.type, "message", "held append is delivered to general messaging");
+    if (appendEvent?.type !== "message") throw new Error("append event missing");
+    equal(appendEvent.message.historySync, true, "append before opening is marked history-sync for the CRM gate");
+    equal(waPhoneFromChannelId("123456@lid"), null, "LID channel never becomes a phone");
+    equal(waPhoneFromChannelId("123456@g.us"), null, "group channel never becomes a phone");
+    equal(waPhoneFromChannelId("123456@newsletter"), null, "newsletter channel never becomes a phone");
+    equal(
+      waPhoneFromChannelId("5511987650201:3@s.whatsapp.net"),
+      "5511987650201",
+      "direct WhatsApp JID yields the phone",
+    );
+    equal(waPhoneFromAuthorId("123456@lid"), null, "LID author never becomes a phone");
+    equal(waPhoneFromAuthorId("5511987650201"), "5511987650201", "plain author digits still work");
+    check(
+      ![...WHATSAPP_AGENT_TOOL_NAMES].some((name) => name.includes("delete")),
+      "delete is not exposed as an agent tool",
+    );
+
+    const manual = store.upsertContact({
+      connectionId: "conn-s14",
+      agentId: "agent-s14",
+      phone: "5511987650214",
+      name: "Manual UI",
+      source: "manual_ui",
+      prospect: false,
+    });
+    equal(manual.prospect, false, "human manual contact is visible by explicit action");
+    equal(manual.stageId, stages[0]?.stageId, "human manual contact starts in the initial stage");
+    equal(manual.lastMessageAt, null, "human manual contact has no invented last activity");
+    const csv = store.importContactsCsv({
+      connectionId: "conn-s14",
+      agentId: "agent-s14",
+      csv: "phone,name\n5511987650215,CSV Humano",
+    });
+    equal(csv.created[0]?.prospect, false, "human CSV import is visible by explicit action");
+    check(
+      store
+        .listActivity({ agentId: "agent-s14", connectionId: "conn-s14", contactId: csv.created[0]?.contactId })
+        .some((entry) => entry.kind === "contact_created" && entry.detail.source === "csv"),
+      "contact_created records the CSV origin",
+    );
+
+    const doomed = store.upsertContact({
+      connectionId: "conn-s14",
+      agentId: "agent-s14",
+      phone: "5511987650207",
+      name: "Excluir",
+      optInStatus: "granted",
+      optInSource: "form",
+      source: "manual_ui",
+      prospect: false,
+    });
+    store.addMemory({
+      agentId: "agent-s14",
+      connectionId: "conn-s14",
+      contactId: doomed.contactId,
+      kind: "note",
+      content: "memória privada",
+    });
+    const doomedCampaign = store.createCampaign({
+      connectionId: "conn-s14",
+      agentId: "agent-s14",
+      name: "Excluir S14",
+      objective: "Oi",
+      contactIds: [doomed.contactId],
+    });
+    store.setCampaignStatus(doomedCampaign.campaign.campaignId, "running", "owner");
+    const deleteInput = { items: [{ agentId: "agent-s14", connectionId: "conn-s14", contactId: doomed.contactId }] };
+    check(isWaAgentModeDeleteContactsInput(deleteInput), "delete input passes the contract guard");
+    check(!isWaAgentModeDeleteContactsInput({ items: [] }), "empty delete input fails the contract guard");
+    const deleted = store.deleteContacts(deleteInput.items);
+    check(isWaAgentModeDeleteContactsResult(deleted), "delete result passes the contract guard");
+    equal(deleted.deleted, 1, "delete removes one contact");
+    equal(deleted.cancelledJobs, 1, "delete counts the cancelled pending job");
+    equal(deleted.memories, 1, "delete counts removed private memories");
+    equal(store.contactByPhone("agent-s14", "conn-s14", doomed.phone), null, "deleted contact is gone");
+    throwsCode(
+      () => store.listMemories("agent-s14", "conn-s14", doomed.contactId),
+      "contact_missing",
+      "deleted contact memories are out of scope",
+    );
+    equal(
+      (
+        db?.prepare("SELECT count(*) AS total FROM wa_contact_memories WHERE contact_id = ?").get(doomed.contactId) as {
+          total: number;
+        }
+      ).total,
+      0,
+      "deleted memories are gone",
+    );
+    equal(store.listJobs({ contactId: doomed.contactId }).length, 0, "deleted jobs are gone");
+    equal(store.campaignStats(doomedCampaign.campaign.campaignId).total, 0, "deleted campaign recipient is gone");
+    equal(
+      store.campaign(doomedCampaign.campaign.campaignId).status,
+      "completed",
+      "campaign completes after its only recipient is deleted",
+    );
+    check(
+      store
+        .listActivity({ agentId: "agent-s14", connectionId: "conn-s14" })
+        .some(
+          (entry) =>
+            entry.kind === "contact_deleted" && entry.contactId === null && entry.detail.phone === doomed.phone,
+        ),
+      "contact_deleted audit survives with contactId null",
+    );
+    const deleteCodec = WHATSAPP_AGENT_MODE_CODECS.get(WHATSAPP_AGENT_MODE_ROUTES.deleteContacts);
+    check(deleteCodec !== undefined, "team codec exists for deleteContacts");
+    deepEqual(deleteCodec?.request(deleteInput), deleteInput, "team codec keeps the delete request");
+    deepEqual(deleteCodec?.response(200, deleted), deleted, "team codec keeps the delete response");
+
+    const optedOut = store.upsertContact({
+      connectionId: "conn-s14",
+      agentId: "agent-s14",
+      phone: "5511987650208",
+      name: "Opt Out",
+      source: "manual_ui",
+      prospect: false,
+    });
+    store.recordConsent({
+      agentId: "agent-s14",
+      connectionId: "conn-s14",
+      contactId: optedOut.contactId,
+      kind: "opt_out",
+      source: "inbound_message",
+    });
+    const optedDeleted = store.deleteContacts([
+      { agentId: "agent-s14", connectionId: "conn-s14", contactId: optedOut.contactId },
+    ]);
+    equal(optedDeleted.suppressions, 1, "deleting an opted-out contact saves suppression");
+    const recreated = store.upsertContact({
+      connectionId: "conn-s14",
+      agentId: "agent-s14",
+      phone: "+55 11 8765-0208",
+      name: "Opt Out de Novo",
+      optInStatus: "granted",
+      optInSource: "lista",
+      source: "import",
+      prospect: true,
+    });
+    equal(recreated.phone, "5511987650208", "number form without ninth digit canonicalizes");
+    equal(recreated.optInStatus, "opted_out", "recreated opted-out number is born opted out despite granted input");
+    store.recordConsent({
+      agentId: "agent-s14",
+      connectionId: "conn-s14",
+      contactId: recreated.contactId,
+      kind: "opt_in",
+      source: "form",
+    });
+    store.deleteContacts([{ agentId: "agent-s14", connectionId: "conn-s14", contactId: recreated.contactId }]);
+    const afterOptIn = store.upsertContact({
+      connectionId: "conn-s14",
+      agentId: "agent-s14",
+      phone: "5511987650208",
+      name: "Liberado",
+      source: "manual_ui",
+      prospect: false,
+    });
+    equal(afterOptIn.optInStatus, "unknown", "explicit opt-in clears suppression before a later delete");
+
+    const blocked = store.upsertContact({
+      connectionId: "conn-s14",
+      agentId: "agent-s14",
+      phone: "5511987650209",
+      name: "Bloqueado",
+      source: "manual_ui",
+      prospect: false,
+    });
+    store.recordConsent({
+      agentId: "agent-s14",
+      connectionId: "conn-s14",
+      contactId: blocked.contactId,
+      kind: "block",
+      source: "ui",
+    });
+    store.deleteContacts([{ agentId: "agent-s14", connectionId: "conn-s14", contactId: blocked.contactId }]);
+    const blockedAgain = store.upsertContact({
+      connectionId: "conn-s14",
+      agentId: "agent-s14",
+      phone: "5511987650209",
+      name: "Bloqueado de Novo",
+      optInStatus: "granted",
+      source: "manual_ui",
+      prospect: false,
+    });
+    equal(blockedAgain.blocked, true, "recreated blocked number is born blocked");
+    equal(blockedAgain.optInStatus, "opted_out", "recreated blocked number is born opted out");
+
+    const sending = store.upsertContact({
+      connectionId: "conn-s14",
+      agentId: "agent-s14",
+      phone: "5511987650210",
+      name: "Enviando",
+      optInStatus: "granted",
+      optInSource: "form",
+      source: "manual_ui",
+      prospect: false,
+    });
+    const sendingJob = store.enqueueSend({
+      agentId: "agent-s14",
+      connectionId: "conn-s14",
+      contactId: sending.contactId,
+      body: "agora",
+      idempotencyKey: "s14-sending",
+      proactive: true,
+    });
+    db?.prepare("UPDATE wa_send_jobs SET status = 'sending' WHERE job_id = ?").run(sendingJob.jobId);
+    throwsCode(
+      () =>
+        store.deleteContacts([
+          { agentId: "agent-s14", connectionId: "conn-s14", contactId: manual.contactId },
+          { agentId: "agent-s14", connectionId: "conn-s14", contactId: sending.contactId },
+        ]),
+      "contact_sending",
+      "a sending job refuses the whole delete batch",
+    );
+    check(
+      store.contactByPhone("agent-s14", "conn-s14", manual.phone) !== null,
+      "sending refusal deletes nobody in the batch",
+    );
+    throwsCode(
+      () =>
+        store.deleteContacts([
+          { agentId: "agent-s14", connectionId: "conn-s14", contactId: manual.contactId },
+          { agentId: "agent-other", connectionId: "conn-s14", contactId: csv.created[0]?.contactId ?? "" },
+        ]),
+      "contact_out_of_scope",
+      "mixed-scope delete batch is refused",
+    );
+    check(store.contactByPhone("agent-s14", "conn-s14", manual.phone) !== null, "mixed-scope refusal deletes nobody");
+    throwsCode(() => store.deleteContacts([]), "invalid_delete_contacts", "empty delete batch is refused");
+    throwsCode(
+      () =>
+        store.deleteContacts(
+          Array.from({ length: 1001 }, () => ({
+            agentId: "agent-s14",
+            connectionId: "conn-s14",
+            contactId: manual.contactId,
+          })),
+        ),
+      "invalid_delete_contacts",
+      "delete batch over the cap is refused",
+    );
+    const batch = store.deleteContacts([
+      { agentId: "agent-s14", connectionId: "conn-s14", contactId: manual.contactId },
+      { agentId: "agent-s14", connectionId: "conn-s14", contactId: manual.contactId },
+      { agentId: "agent-s14", connectionId: "conn-s14", contactId: csv.created[0]?.contactId ?? "" },
+    ]);
+    equal(batch.deleted, 2, "delete batch dedupes and removes both contacts");
   });
 
   step("state persists after closing and reopening the database", () => {

@@ -58,6 +58,7 @@ export interface InboundMessage {
   requiresLink: boolean;
   mentioned?: boolean;
   fromMe?: boolean;
+  historySync?: boolean;
   contentKind?: "sticker" | "location";
   authorId: string;
   text: string;

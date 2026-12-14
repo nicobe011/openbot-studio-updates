@@ -19,6 +19,8 @@ import type {
   WaAgentModeCreateCampaignResult,
   WaAgentModeCreatePipelineInput,
   WaAgentModeCreateStageInput,
+  WaAgentModeDeleteContactsInput,
+  WaAgentModeDeleteContactsResult,
   WaAgentModeEnqueueSendInput,
   WaAgentModeImportContactsCsvInput,
   WaAgentModeImportContactsCsvResult,
@@ -52,6 +54,7 @@ export interface WaAgentModeOperations {
   listContacts(input: WaAgentModeContactsInput): WaAgentModeContact[];
   upsertContact(input: WaAgentModeContactInput): WaAgentModeContact;
   updateContact(input: WaAgentModeUpdateContactInput): WaAgentModeContact;
+  deleteContacts(input: WaAgentModeDeleteContactsInput): WaAgentModeDeleteContactsResult;
   recordConsent(input: WaAgentModeRecordConsentInput): WaAgentModeContact;
   listMemories(input: WaAgentModeMemoriesInput): WaAgentModeMemory[];
   addMemory(input: WaAgentModeAddMemoryInput): WaAgentModeMemory;
@@ -102,6 +105,11 @@ export const WA_ERROR_MESSAGES_PT: Record<string, string> = {
   contact_opted_out:
     "Este contato está em opt-out, então nenhuma mensagem foi criada ou enfileirada. Se foi engano, só o humano libera: CRM → aba WhatsApp → cartão do contato → Marcar opt-in na ficha.",
   contact_blocked: "Este contato está bloqueado, então nada pode ser enviado para ele.",
+  contact_sending:
+    "Não exclui agora: um contato do lote tem uma mensagem sendo enviada neste momento. Espere o envio terminar e exclua de novo; nenhum contato foi excluído.",
+  contact_prospect:
+    "Este número ainda é só um candidato de lista/pesquisa, fora do CRM visível. Etapa só depois da primeira mensagem real ou de a pessoa escrever.",
+  invalid_delete_contacts: "Selecione de 1 a 1000 contatos para excluir e tente de novo.",
   contact_paused: "O agente está pausado para este contato. Retome antes de enviar.",
   contact_not_sendable: "O estado atual do contato não permite mais enviar. Confira opt-out, bloqueio e pausa.",
   invalid_phone: "Número de telefone inválido. Use DDI + DDD + número, só dígitos.",
@@ -178,6 +186,7 @@ export const WA_EXPORT_TABLES = [
   "wa_campaign_recipients",
   "wa_send_jobs",
   "wa_activity",
+  "wa_opt_out_suppressions",
 ] as const;
 
 const WA_EXPORT_SECRET_COLUMN = /(token|secret|password|credential|session|api[_-]?key|idempotency)/iu;
@@ -255,7 +264,10 @@ function withPublicConnectionId<T extends { connectionId: string }>(store: WaAge
   return { ...value, connectionId: publicConnectionId(store, value.connectionId) };
 }
 
-export function createWaAgentModeOperations(store: WaAgentModeStore): WaAgentModeOperations {
+export function createWaAgentModeOperations(
+  store: WaAgentModeStore,
+  onConnectionConverted?: (connectionId: string) => void,
+): WaAgentModeOperations {
   return guardWaErrors({
     overview: (input) => {
       const counts = store.overview(input.agentId);
@@ -280,14 +292,14 @@ export function createWaAgentModeOperations(store: WaAgentModeStore): WaAgentMod
           .prepare("UPDATE projection_messaging_connections SET orchestrator_agent_id = NULL WHERE connection_id = ?")
           .run(connectionId);
         store.db.prepare("DELETE FROM projection_messaging_allowed_senders WHERE connection_id = ?").run(connectionId);
+        store.db.prepare("DELETE FROM projection_messaging_pings WHERE connection_id = ?").run(connectionId);
       } catch (error) {
-        // The owner row is saved; a stale orchestrator/sender row would let
-        // modes 1/2 leak into mode 3, so never swallow this silently.
         logger.warn(
           "[whatsapp-agent-mode] Não foi possível limpar o Orquestrador/remetentes ao entregar o número ao especialista; confira se os modos não se misturaram.",
           { connectionId, error: error instanceof Error ? error.message : String(error) },
         );
       }
+      onConnectionConverted?.(connectionId);
       return withPublicConnectionId(store, owner);
     },
     listContacts: (input) =>
@@ -300,7 +312,12 @@ export function createWaAgentModeOperations(store: WaAgentModeStore): WaAgentMod
     upsertContact: (input) =>
       withPublicConnectionId(
         store,
-        store.upsertContact({ ...input, connectionId: resolveConnectionId(store, input.connectionId) }),
+        store.upsertContact({
+          ...input,
+          connectionId: resolveConnectionId(store, input.connectionId),
+          source: "manual_ui",
+          prospect: false,
+        }),
       ),
     updateContact: (input) =>
       withPublicConnectionId(
@@ -311,6 +328,10 @@ export function createWaAgentModeOperations(store: WaAgentModeStore): WaAgentMod
           input.contactId,
           input.patch,
         ),
+      ),
+    deleteContacts: (input) =>
+      store.deleteContacts(
+        input.items.map((item) => ({ ...item, connectionId: resolveConnectionId(store, item.connectionId) })),
       ),
     recordConsent: (input) =>
       withPublicConnectionId(

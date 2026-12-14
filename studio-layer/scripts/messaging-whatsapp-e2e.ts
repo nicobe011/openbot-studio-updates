@@ -3129,6 +3129,46 @@ try {
       },
     );
 
+    await step("intent without owner: self-chat does not fall to the orchestrator (studio.13)", async () => {
+      const id = connectionId(agents);
+      const orchestrator = connection(messaging)?.orchestratorAgentId;
+      assert.ok(orchestrator, "No orchestrator before the intent step.");
+      agents.messaging.store.savePings({
+        connectionId: id,
+        platformChannelId: OWNER_JID,
+        threadKey: "dm",
+        userIds: [OWNER],
+        agentId: orchestrator,
+        text: "ping",
+      });
+      await runCauseEffect(messaging.markWhatsAppAgentControlled(id));
+      assert.equal(credentials.get(id)?.agentControlledIntent, "1", "Intent was not saved on the credential.");
+      assert.equal(connection(messaging)?.orchestratorAgentId, null, "Orchestrator stayed on an intent-only number.");
+      assert.equal(agents.messaging.store.allowedSenders(id).length, 0, "Allowed senders stayed on conversion.");
+      assert.equal(
+        agents.messaging.store.pings(id, OWNER_JID, "dm").length,
+        0,
+        "Mode-2 pairings stayed on conversion.",
+      );
+      let orchestratorRefused = false;
+      try {
+        await runCauseEffect(messaging.addWhatsAppOrchestrator({}));
+      } catch {
+        orchestratorRefused = true;
+      }
+      assert.equal(orchestratorRefused, true, "An orchestrator was added to an intent-only number.");
+      const selfChat = message({ chat: OWNER_JID, fromMe: true, text: "studio13 self chat", id: "STUDIO13-SELF" });
+      phone.current().receive([selfChat]);
+      await new Promise((resume) => setTimeout(resume, 300));
+      assert.equal(received(agents, OWNER_JID, "STUDIO13-SELF"), false, "Self-chat reached an agent without an owner.");
+      const values = credentials.get(id) ?? {};
+      const { agentControlledIntent: _intent, ...rest } = values;
+      await runCauseEffect(credentials.set(id, rest));
+      agents.messaging.store.updateConnection(id, { orchestratorAgentId: orchestrator });
+      agents.messaging.store.addAllowedSender(id, { id: GROUP, kind: "group", name: "Team" });
+      return { intent: "1", selfChatReceived: false };
+    });
+
     await step("disconnect: the device logs out, its keys are deleted, and the orchestrator goes", async () => {
       const id = connectionId(agents);
       const file = storeFile(agents);

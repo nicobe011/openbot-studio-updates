@@ -36,6 +36,7 @@ export interface MessagingAgentModePromptContext {
   effectiveMode: string;
   optInStatus: string | null;
   paused: boolean;
+  stageName?: string | null;
   summary: string | null;
   memories: readonly { kind: string; content: string }[];
 }
@@ -171,7 +172,7 @@ function agentModeLines(agentMode: MessagingAgentModePromptContext): string[] {
     "--- WhatsApp Agent Mode ---",
     `Connection: ${agentMode.connectionId}. Mode: ${agentMode.effectiveMode}${agentMode.effectiveMode === agentMode.mode ? "" : ` (connection mode ${agentMode.mode})`}.`,
     agentMode.contactId
-      ? `Contact: ${agentMode.contactId}. Consent: ${agentMode.optInStatus ?? "unknown"}.${agentMode.paused ? " The agent is paused for this contact." : ""}`
+      ? `Contact: ${agentMode.contactId}. Consent: ${agentMode.optInStatus ?? "unknown"}. Stage: ${agentMode.stageName ?? "initial"}.${agentMode.paused ? " The agent is paused for this contact." : ""}`
       : "This sender has no saved contact record yet. Use openbot.whatsapp_list_contacts before a whatsapp tool that needs a contactId.",
     agentMode.effectiveMode === "manual"
       ? "Manual mode: a human answers this contact. Send nothing, not with a tool and not as your final answer. Record what matters with openbot.whatsapp_add_memory or openbot.whatsapp_update_contact."
@@ -179,6 +180,7 @@ function agentModeLines(agentMode: MessagingAgentModePromptContext): string[] {
         ? "Assisted mode: every message you queue waits for a human to approve it inside OpenBot Studio (CRM → aba WhatsApp → abrir o cartão do contato → aprovar a mensagem pendente na ficha), never in the WhatsApp app or on the phone. Queue the reply with openbot.whatsapp_send_message and end with NO_REPLY, or give the reply as your final answer and let OpenBot queue it for approval. Never do both, and do not promise the contact a sending time."
         : "Automatic mode: queue the reply with openbot.whatsapp_send_message and end with NO_REPLY, or give the reply as your final answer and let OpenBot queue it with the connection rhythm. Never do both.",
     "Consent rules: a proactive message needs recorded opt-in. When this contact asks to stop, send nothing more to them. The typing and interval rhythm is not protection against WhatsApp limits or a ban; never promise that it is.",
+    "CRM stage: as this real conversation advances, move the contact stage in the same turn with openbot.whatsapp_move_contact_stage (interest, qualification, negotiation, conversion or no interest). A researched prospect who never talked has no stage and is not in the visible CRM until the first real queued send or inbound.",
   ];
   if (agentMode.summary)
     lines.push(

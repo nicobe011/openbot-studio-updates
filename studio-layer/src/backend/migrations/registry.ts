@@ -71,6 +71,7 @@ import { migration as migration0077 } from "./0077-agent-thread-workflow";
 import { migration as migration0078 } from "./0078-whatsapp-agent-mode";
 import { migration as migration0079 } from "./0079-whatsapp-agent-mode-hardening";
 import { migration as migration0080 } from "./0080-whatsapp-agent-mode-unlimited-daily";
+import { migration as migration0081 } from "./0081-whatsapp-agent-mode-prospects-opt-out-suppression";
 import type { OpenBotMigration } from "./migration";
 
 /** Every migration, in order. A new migration is a new file with the next version, added at the end. */
@@ -148,4 +149,5 @@ export const MIGRATIONS: readonly OpenBotMigration[] = [
   migration0078,
   migration0079,
   migration0080,
+  migration0081,
 ];

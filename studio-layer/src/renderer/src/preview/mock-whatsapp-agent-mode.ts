@@ -10,6 +10,16 @@ import type {
   WaAgentModeSendJob,
 } from "@openbot/contracts/ipc";
 
+const WA_MODE_RANK = { automatic: 0, assisted: 1, manual: 2 } as const;
+
+function effectiveMode(
+  connectionMode: keyof typeof WA_MODE_RANK,
+  modeOverride: keyof typeof WA_MODE_RANK | null,
+): keyof typeof WA_MODE_RANK {
+  if (!modeOverride) return connectionMode;
+  return WA_MODE_RANK[modeOverride] > WA_MODE_RANK[connectionMode] ? modeOverride : connectionMode;
+}
+
 const DEFAULT_STAGE_NAMES = [
   "New contacts",
   "In analysis",
@@ -29,6 +39,7 @@ export function mockWhatsappAgentMode(): OpenBotDesktopApi["whatsappAgentMode"] 
   const stages = new Map<string, WaAgentModePipelineStage>();
   const campaigns = new Map<string, WaAgentModeCampaign>();
   const recipients = new Map<string, Set<string>>();
+  const suppressions = new Map<string, { kind: string; optedOutAt: string | null; source: string | null }>();
   const activity: WaAgentModeActivity[] = [];
   let sequence = 0;
   const id = (prefix: string) => `${prefix}-${++sequence}`;
@@ -106,6 +117,7 @@ export function mockWhatsappAgentMode(): OpenBotDesktopApi["whatsappAgentMode"] 
       existing.updatedAt = now();
       return clone(existing);
     }
+    const suppression = suppressions.get(`${input.connectionId}:${phone}`);
     const contact: WaAgentModeContact = {
       contactId: id("contact"),
       connectionId: input.connectionId,
@@ -123,10 +135,15 @@ export function mockWhatsappAgentMode(): OpenBotDesktopApi["whatsappAgentMode"] 
       stagePosition: 0,
       modeOverride: null,
       paused: false,
-      optInStatus: input.optInStatus ?? "unknown",
-      optInSource: input.optInSource ?? null,
-      optOutAt: null,
-      blocked: false,
+      optInStatus: suppression
+        ? suppression.kind === "denied"
+          ? "denied"
+          : "opted_out"
+        : (input.optInStatus ?? "unknown"),
+      optInSource: suppression ? (suppression.source ?? "opt_out_suppression") : (input.optInSource ?? null),
+      optOutAt: suppression ? (suppression.optedOutAt ?? now()) : null,
+      blocked: suppression?.kind === "blocked",
+      prospect: false,
       tags: input.tags ?? [],
       summary: null,
       lastMessageAt: null,
@@ -135,7 +152,11 @@ export function mockWhatsappAgentMode(): OpenBotDesktopApi["whatsappAgentMode"] 
       updatedAt: now(),
     };
     contacts.set(contact.contactId, contact);
-    log(contact.connectionId, contact.agentId, "contact_created", contact.contactId, null, { phone });
+    log(contact.connectionId, contact.agentId, "contact_created", contact.contactId, null, {
+      phone,
+      source: "manual_ui",
+      prospect: false,
+    });
     return clone(contact);
   }
 
@@ -227,8 +248,71 @@ export function mockWhatsappAgentMode(): OpenBotDesktopApi["whatsappAgentMode"] 
         cancelPending(contact.contactId, "contact_paused");
       return clone(contact);
     },
+    deleteContacts: async (input) => {
+      if (input.items.length === 0 || input.items.length > 1000)
+        throw new Error("invalid_delete_contacts: Selecione de 1 a 1000 contatos para excluir.");
+      const seen = new Set<string>();
+      const unique = input.items.filter((item) => {
+        const key = `${item.agentId}:${item.connectionId}:${item.contactId}`;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+      const targets = unique.map((item) => scopedContact(item.agentId, item.connectionId, item.contactId));
+      if (
+        targets.some((contact) =>
+          [...jobs.values()].some((job) => job.contactId === contact.contactId && job.status === "sending"),
+        )
+      )
+        throw new Error(
+          "contact_sending: Um contato do lote tem mensagem sendo enviada; espere terminar e exclua de novo.",
+        );
+      let cancelledJobs = 0;
+      let deletedMemories = 0;
+      let savedSuppressions = 0;
+      for (const contact of targets) {
+        cancelledJobs += [...jobs.values()].filter(
+          (job) =>
+            job.contactId === contact.contactId && (job.status === "awaiting_approval" || job.status === "queued"),
+        ).length;
+        deletedMemories += memories.filter((memory) => memory.contactId === contact.contactId).length;
+        const kind = contact.blocked
+          ? "blocked"
+          : contact.optInStatus === "opted_out" || contact.optInStatus === "denied"
+            ? contact.optInStatus
+            : null;
+        if (kind) {
+          suppressions.set(`${contact.connectionId}:${contact.phone}`, {
+            kind,
+            optedOutAt: contact.optOutAt ?? now(),
+            source: contact.optInSource ?? "contact_deleted",
+          });
+          savedSuppressions += 1;
+        }
+        log(contact.connectionId, contact.agentId, "contact_deleted", null, null, {
+          phone: contact.phone,
+          name: contact.name,
+        });
+      }
+      for (const contact of targets) {
+        contacts.delete(contact.contactId);
+        for (const [jobId, job] of jobs) if (job.contactId === contact.contactId) jobs.delete(jobId);
+        for (let index = memories.length - 1; index >= 0; index -= 1)
+          if (memories[index]?.contactId === contact.contactId) memories.splice(index, 1);
+        for (const set of recipients.values()) set.delete(contact.contactId);
+      }
+      return {
+        deleted: targets.length,
+        contactIds: targets.map((contact) => contact.contactId),
+        cancelledJobs,
+        memories: deletedMemories,
+        suppressions: savedSuppressions,
+      };
+    },
     recordConsent: async (input) => {
       const contact = scopedContact(input.agentId, input.connectionId, input.contactId);
+      if (input.kind === "opt_in" || input.kind === "unblock")
+        suppressions.delete(`${input.connectionId}:${contact.phone}`);
       if (input.kind === "opt_in") {
         contact.optInStatus = "granted";
         contact.optInSource = input.source;
@@ -298,7 +382,7 @@ export function mockWhatsappAgentMode(): OpenBotDesktopApi["whatsappAgentMode"] 
       if (contact.optInStatus === "opted_out" || contact.optInStatus === "denied")
         throw new Error("Contact opted out of WhatsApp messages.");
       if (contact.paused) throw new Error("Agent is paused for this contact.");
-      const mode = contact.modeOverride ?? connection.mode;
+      const mode = effectiveMode(connection.mode, contact.modeOverride);
       if (mode === "manual") throw new Error("Manual mode: the agent must not send to this contact.");
       if (input.proactive) {
         if (!connection.allowProactive) throw new Error("Proactive messages are disabled for this connection.");
@@ -375,7 +459,7 @@ export function mockWhatsappAgentMode(): OpenBotDesktopApi["whatsappAgentMode"] 
         cancelPending(contact.contactId, "approval_blocked_by_contact_state");
         throw new Error("Contact state no longer allows sending.");
       }
-      if ((contact.modeOverride ?? connection.mode) === "manual") {
+      if (effectiveMode(connection.mode, contact.modeOverride) === "manual") {
         cancelPending(contact.contactId, "manual_mode");
         throw new Error("Manual mode: the agent must not send to this contact.");
       }

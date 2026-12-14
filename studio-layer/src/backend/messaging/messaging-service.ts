@@ -48,7 +48,6 @@ import {
   waContactByPhone,
   waEnqueueFinalAnswer,
   waInboundGate,
-  waPhoneFromAuthorId,
   waPhoneFromChannelId,
 } from "../whatsapp-agent-mode/wa-gating";
 import type { WaConnectionAgent } from "../whatsapp-agent-mode/wa-types";
@@ -616,8 +615,22 @@ export class MessagingService {
   #clearMode2State(connectionId: string, workspaceId: string): void {
     for (const sender of this.#threads.store.allowedSenders(connectionId))
       this.#threads.store.removeAllowedSender(connectionId, sender.id);
+    this.#threads.store.clearPings(connectionId);
     this.#whatsapp?.forget(workspaceId);
   }
+
+  readonly markWhatsAppAgentControlled = Effect.fn("MessagingService.markWhatsAppAgentControlled")(function* (
+    this: MessagingService,
+    connectionId: string,
+  ) {
+    const record = this.#threads.store.connection(connectionId);
+    if (record?.platform !== "whatsapp") return;
+    const values = this.#credentials.get(connectionId);
+    if (values && (values.ownNumber !== "0" || values.agentControlledIntent !== "1"))
+      yield* this.#credentials.set(connectionId, { ...values, ownNumber: "0", agentControlledIntent: "1" });
+    this.#clearMode2State(connectionId, record.workspaceId);
+    if (record.orchestratorAgentId) this.#threads.store.updateConnection(connectionId, { orchestratorAgentId: null });
+  });
 
   #withoutStatusPost(connectionId: string, target: MessageTarget): boolean {
     if (this.#threads.store.connection(connectionId)?.platform === "whatsapp-agent") return true;
@@ -1208,7 +1221,7 @@ export class MessagingService {
       .filter(
         (record) =>
           record.platform === platform &&
-          !(platform === "whatsapp" && this.#threads.store.agentModeControlled(record.connectionId)),
+          !(platform === "whatsapp" && this.#agentControlledConnection(record.connectionId)),
       );
     if (!records.length) {
       const onlyAgentControlled =
@@ -1440,7 +1453,7 @@ export class MessagingService {
     for (const record of this.#threads.store.connections())
       if (
         record.platform === platform &&
-        !(platform === "whatsapp" && this.#threads.store.agentModeControlled(record.connectionId)) &&
+        !(platform === "whatsapp" && this.#agentControlledConnection(record.connectionId)) &&
         record.orchestratorAgentId &&
         agents.has(record.orchestratorAgentId)
       )
@@ -1452,7 +1465,7 @@ export class MessagingService {
     for (const record of this.#threads.store.connections())
       if (
         record.platform === platform &&
-        !(platform === "whatsapp" && this.#threads.store.agentModeControlled(record.connectionId)) &&
+        !(platform === "whatsapp" && this.#agentControlledConnection(record.connectionId)) &&
         !this.#orchestrator(record)
       )
         this.#threads.store.updateConnection(record.connectionId, { orchestratorAgentId: agentId });
@@ -1462,7 +1475,7 @@ export class MessagingService {
     for (const record of this.#threads.store.connections())
       if (
         record.platform === platform &&
-        !(platform === "whatsapp" && this.#threads.store.agentModeControlled(record.connectionId)) &&
+        !(platform === "whatsapp" && this.#agentControlledConnection(record.connectionId)) &&
         record.orchestratorAgentId !== agentId
       )
         this.#threads.store.updateConnection(record.connectionId, { orchestratorAgentId: agentId });
@@ -1718,9 +1731,9 @@ export class MessagingService {
       message.isDirect &&
       waPhoneFromChannelId(message.platformChannelId) === live.record.workspaceId &&
       (message.authorId === live.record.workspaceId || message.authorId === live.identity.botUserId);
-    if (agentControlled && !waConnectionOwner && !selfChat) {
+    if (agentControlled && !waConnectionOwner) {
       logger.warn(
-        "Mensagem em número do terceiro modo sem agente especialista: nada responde até o especialista ser criado na tela Controle do agente.",
+        "Mensagem em número do terceiro modo sem agente especialista: nada responde, nem no chat consigo mesmo, até o especialista ser criado na tela Controle do agente.",
         { connectionId: live.record.connectionId },
       );
       return;
@@ -1739,6 +1752,7 @@ export class MessagingService {
         this.#pauseWaContactForManualReply(live.record.connectionId, waConnectionOwner, contactPhone);
         return;
       }
+      if (!contactPhone) return;
     }
     if (message.requiresLink && (pings.length ? !ping : !existing)) return;
     let inboundText = message.text;
@@ -1750,7 +1764,8 @@ export class MessagingService {
         ? this.#waAgentModeOwner(live.record.connectionId)
         : null;
     if (waOwner) {
-      const phone = waPhoneFromAuthorId(message.authorId);
+      if (message.historySync) return;
+      const phone = waPhoneFromChannelId(message.platformChannelId);
       const store = this.#threads.whatsappAgentMode();
       if (!phone || !store) {
         logger.warn("A WhatsApp Agent Mode message had no usable contact phone and did not wake the agent.", {
@@ -1758,13 +1773,15 @@ export class MessagingService {
         });
         return;
       }
-      if (!message.text.trim() && message.files.length === 0)
+      if (!message.text.trim() && message.files.length === 0) {
+        if (!message.contentKind && !waContactByPhone(store, waOwner, phone)) return;
         inboundText =
           message.contentKind === "sticker"
             ? "[figurinha]"
             : message.contentKind === "location"
               ? "[localização]"
-              : "[figurinha ou localização]";
+              : "[conteúdo não suportado]";
+      }
       const resolvedName = yield* live.adapter.authorName(message.authorId).pipe(
         toMessagingOperationFailed,
         Effect.timeoutOrElse({
@@ -2035,9 +2052,8 @@ export class MessagingService {
     const store = this.#threads.whatsappAgentMode();
     if (!store) return;
     try {
-      const contact =
-        waContactByPhone(store, owner, phone) ?? store.upsertContact({ connectionId, agentId: owner.agentId, phone });
-      // updateContact(paused: true) also cancels awaiting/queued send jobs.
+      const contact = waContactByPhone(store, owner, phone);
+      if (!contact) return;
       if (!contact.paused) store.updateContact(owner.agentId, connectionId, contact.contactId, { paused: true });
       logger.warn(
         "Resposta manual pelo próprio número em conversa do terceiro modo: agente pausado para este contato e fila pendente cancelada.",
@@ -2942,7 +2958,7 @@ export class MessagingService {
     const { adapter } = live;
     if (
       live.record.platform === "whatsapp" &&
-      this.#threads.store.agentModeControlled(live.record.connectionId) &&
+      this.#agentControlledConnection(live.record.connectionId) &&
       action.actorId !== live.record.workspaceId
     )
       return;

@@ -18,6 +18,7 @@ export function whatsappAgentModeActions(serverId: () => string | undefined): Wa
     listContacts: (filter) => api().listContacts(filter, serverId()),
     upsertContact: (input) => api().upsertContact(input, serverId()),
     updateContact: (contact, patch) => api().updateContact({ ...scoped(contact), patch }, serverId()),
+    deleteContacts: (contacts) => api().deleteContacts({ items: contacts.map(scoped) }, serverId()),
     recordConsent: (contact, kind, source) => api().recordConsent({ ...scoped(contact), kind, source }, serverId()),
     listMemories: (contact) => api().listMemories({ ...scoped(contact), limit: 200 }, serverId()),
     addMemory: (contact, kind, content) => api().addMemory({ ...scoped(contact), kind, content }, serverId()),

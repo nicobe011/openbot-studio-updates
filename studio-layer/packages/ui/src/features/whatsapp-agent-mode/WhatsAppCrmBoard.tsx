@@ -7,6 +7,7 @@ import {
   ChevronRight,
   CircleDot,
   Clock3,
+  ConfirmDialog,
   Dialog,
   Download,
   DropdownMenu,
@@ -20,12 +21,14 @@ import {
   Smartphone,
   Tag,
   Textarea,
+  Trash2,
   toast,
   Upload,
   UserRound,
+  X,
 } from "@openbot/ui";
 import type { JSX } from "@solidjs/web";
-import { createEffect, createMemo, createSignal, createStore, For, Show, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal, createStore, For, onCleanup, Show, untrack } from "solid-js";
 import { useText } from "../../text";
 import { AgentAvatar } from "../agents/AgentAvatar";
 import { Empty } from "../crm/CrmParts";
@@ -55,11 +58,13 @@ import {
   type WaPipelineKind,
   type WaPipelineStage,
   type WaPipelineWithStages,
+  waEffectiveMode,
 } from "./wa-model";
 import {
   WA_CAMPAIGN_KEY,
   WA_JOB_KEY,
   WA_LIMITS,
+  WA_MODE_KEY,
   WA_OPT_IN_KEY,
   WA_PIPELINE_KIND_KEY,
   WaSelect,
@@ -186,6 +191,8 @@ export function WhatsAppCrmBoard(props: {
     range: Record<string, SheetRange>;
   }>({ sort: null, hidden: [], order: [], widths: {}, find: {}, range: {} });
   const [dialog, setDialog] = createSignal<WaDialogKind | null>(null);
+  const [picked, setPicked] = createSignal<string[]>([]);
+  const [confirmDelete, setConfirmDelete] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
   const [dragOver, setDragOver] = createSignal<string | null>(null);
   const [renaming, setRenaming] = createStore({ stageId: "", name: "" });
@@ -240,6 +247,10 @@ export function WhatsAppCrmBoard(props: {
       draft.loading = false;
       draft.error = failure?.status === "rejected" ? waErrorMessage(t, failure.reason, t("crm.wa.loadFailed")) : null;
     });
+    if (contacts.status === "fulfilled") {
+      const alive = new Set(contacts.value.map((contact) => contact.contactId));
+      setPicked((current) => current.filter((contactId) => alive.has(contactId)));
+    }
     const pipelineRows = pipelines.status === "fulfilled" ? pipelines.value : data.pipelines;
     if (!untrack(() => filters.pipelineId) && pipelineRows[0])
       setFilters((draft) => {
@@ -254,6 +265,12 @@ export function WhatsAppCrmBoard(props: {
     },
   );
 
+  const pollTimer = setInterval(() => {
+    if (document.hidden || busy() || dialog() !== null || confirmDelete()) return;
+    void load();
+  }, 12_000);
+  onCleanup(() => clearInterval(pollTimer));
+
   const run = async (action: () => Promise<unknown>): Promise<boolean> => {
     if (busy()) return false;
     setBusy(true);
@@ -264,6 +281,25 @@ export function WhatsAppCrmBoard(props: {
     } catch (error) {
       toast.error(waErrorMessage(t, error, t("crm.wa.actionFailed")));
       return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const pickedContacts = () => data.contacts.filter((contact) => picked().includes(contact.contactId));
+  const deletePicked = async () => {
+    const targets = pickedContacts();
+    if (targets.length === 0 || busy()) return;
+    setBusy(true);
+    try {
+      const result = await actions().deleteContacts(targets);
+      setConfirmDelete(false);
+      setPicked((current) => current.filter((contactId) => !result.contactIds.includes(contactId)));
+      if (props.selectedId && result.contactIds.includes(props.selectedId)) props.onSelect(null);
+      toast.success(t("crm.wa.contact.deleted", { count: result.deleted }));
+      await load();
+    } catch (error) {
+      toast.error(waErrorMessage(t, error, t("crm.wa.actionFailed")));
     } finally {
       setBusy(false);
     }
@@ -360,6 +396,20 @@ export function WhatsAppCrmBoard(props: {
   const stageName = (contact: WaContact) =>
     data.pipelines.flatMap((entry) => entry.stages).find((stage) => stage.stageId === contact.stageId)?.name ??
     t("crm.wa.board.noStage");
+  const effectiveModeOf = (contact: WaContact) => {
+    const owner = data.owners.find((entry) => entry.connectionId === contact.connectionId);
+    return waEffectiveMode(owner?.mode ?? "automatic", contact.modeOverride);
+  };
+  const optBadge = (contact: WaContact) => (
+    <Badge variant={contact.optInStatus === "granted" ? "secondary" : "outline"}>
+      {t(WA_OPT_IN_KEY[contact.optInStatus])}
+    </Badge>
+  );
+  const modeBadge = (contact: WaContact) => (
+    <Badge variant={effectiveModeOf(contact) === "manual" ? "destructive" : "outline"}>
+      {t(WA_MODE_KEY[effectiveModeOf(contact)])}
+    </Badge>
+  );
   const statusOf = (contact: WaContact): { label: string; variant: "secondary" | "outline" | "destructive" } => {
     if (contact.blocked) return { label: t("crm.wa.contact.blocked"), variant: "destructive" };
     if (contact.optInStatus === "opted_out") return { label: t("crm.wa.optIn.optedOut"), variant: "destructive" };
@@ -451,6 +501,8 @@ export function WhatsAppCrmBoard(props: {
       cell: (contact) => (
         <span class="wa-badges">
           <Badge variant={statusOf(contact).variant}>{statusOf(contact).label}</Badge>
+          {optBadge(contact)}
+          {modeBadge(contact)}
           <Show when={(data.pendingByContact[contact.contactId] ?? 0) > 0}>
             <Badge variant="destructive">
               {t("crm.wa.job.awaitingApproval")}: {format.number(data.pendingByContact[contact.contactId] ?? 0)}
@@ -468,13 +520,12 @@ export function WhatsAppCrmBoard(props: {
       label: t("crm.wa.table.lastActivity"),
       icon: Clock3,
       width: 170,
-      sort: { kind: "date", value: (contact) => contact.lastMessageAt ?? contact.updatedAt },
+      sort: { kind: "date", value: (contact) => contact.lastMessageAt ?? "" },
       cell: (contact) =>
-        format.date(new Date(contact.lastMessageAt ?? contact.updatedAt), {
-          dateStyle: "medium",
-          timeStyle: "short",
-        }),
-      text: (contact) => contact.lastMessageAt ?? contact.updatedAt,
+        contact.lastMessageAt
+          ? format.date(new Date(contact.lastMessageAt), { dateStyle: "medium", timeStyle: "short" })
+          : t("crm.wa.never"),
+      text: (contact) => contact.lastMessageAt ?? "",
       filter: "none",
     },
   ];
@@ -487,6 +538,30 @@ export function WhatsAppCrmBoard(props: {
       <div class="crm-sheet-view wa-sheet-view">
         <div class="crm-bar crm-sheet-view-bar">
           <span class="crm-filter-total">{t("crm.wa.table.count", { count: rows.length })}</span>
+          <Show when={picked().length > 0}>
+            <span class="crm-filter-total" role="status">
+              {t("crm.wa.table.selected", { count: picked().length })}
+            </span>
+            <Button
+              type="button"
+              size="sm"
+              variant="destructive-ghost"
+              disabled={busy()}
+              onClick={() => setConfirmDelete(true)}
+            >
+              <Trash2 aria-hidden="true" />
+              {t("crm.wa.table.deleteSelected")}
+            </Button>
+            <IconButton
+              variant="ghost"
+              size="icon-sm"
+              label={t("crm.wa.table.clearSelection")}
+              disabled={busy()}
+              onClick={() => setPicked([])}
+            >
+              <X aria-hidden="true" />
+            </IconButton>
+          </Show>
           <div class="crm-sheet-view-tools">
             <ColumnsMenu
               columns={ordered}
@@ -574,6 +649,11 @@ export function WhatsAppCrmBoard(props: {
             if (contact) props.onSelect(contact);
           }}
           current={(contact) => contact.contactId === props.selectedId}
+          pick={{
+            ids: picked(),
+            label: (contact) => contact.name ?? waFormatPhone(contact.phone),
+            onChange: setPicked,
+          }}
           isPrivate={() => false}
           onPrivate={() => undefined}
         />
@@ -614,10 +694,9 @@ export function WhatsAppCrmBoard(props: {
         </span>
         <span class="wa-muted">
           {t("crm.wa.card.lastActivity", {
-            time: format.date(new Date(contact.lastMessageAt ?? contact.updatedAt), {
-              dateStyle: "medium",
-              timeStyle: "short",
-            }),
+            time: contact.lastMessageAt
+              ? format.date(new Date(contact.lastMessageAt), { dateStyle: "medium", timeStyle: "short" })
+              : t("crm.wa.never"),
           })}
         </span>
         <Show when={contact.nextActivityAt}>
@@ -630,6 +709,8 @@ export function WhatsAppCrmBoard(props: {
         </Show>
         <span class="wa-badges">
           <Badge variant={statusOf(contact).variant}>{statusOf(contact).label}</Badge>
+          {optBadge(contact)}
+          {modeBadge(contact)}
           <Show when={contact.paused}>
             <Badge variant="outline">{t("crm.wa.contact.paused")}</Badge>
           </Show>
@@ -1071,6 +1152,16 @@ export function WhatsAppCrmBoard(props: {
           }}
         />
       </Show>
+      <ConfirmDialog
+        open={confirmDelete()}
+        tone="destructive"
+        title={t("crm.wa.table.deleteTitle", { count: picked().length })}
+        description={t("crm.wa.table.deleteBody")}
+        confirmLabel={t("crm.wa.contact.deleteConfirm")}
+        pending={busy()}
+        onCancel={() => setConfirmDelete(false)}
+        onConfirm={deletePicked}
+      />
       <Show when={dialog() === "campaign"}>
         <CampaignDialog
           whatsapp={props.whatsapp}

@@ -1,5 +1,17 @@
 import type { AppTextKey } from "@openbot/i18n";
-import { Badge, Button, Field, IconButton, Input, SwitchField, Textarea, toast, X } from "@openbot/ui";
+import {
+  Badge,
+  Button,
+  ConfirmDialog,
+  Field,
+  IconButton,
+  Input,
+  SwitchField,
+  Textarea,
+  Trash2,
+  toast,
+  X,
+} from "@openbot/ui";
 import { createEffect, createSignal, createStore, For, Show, untrack } from "solid-js";
 import { useText } from "../../text";
 import type { CrmAgent } from "../crm/crm-model";
@@ -31,6 +43,7 @@ import {
 const ACTIVITY_KIND_KEY: Record<string, AppTextKey> = {
   connection_agent_changed: "crm.wa.activity.kind.connectionAgentChanged",
   contact_created: "crm.wa.activity.kind.contactCreated",
+  contact_deleted: "crm.wa.activity.kind.contactDeleted",
   consent_opt_in: "crm.wa.activity.kind.consentOptIn",
   consent_opt_out: "crm.wa.activity.kind.consentOptOut",
   consent_block: "crm.wa.activity.kind.consentBlock",
@@ -109,6 +122,7 @@ export function WaContactDetail(props: {
   contact: WaContact;
   onClose: () => void;
   onChanged: (contact: WaContact) => void;
+  onDeleted?: (contact: WaContact) => void;
 }) {
   const { t, format } = useText();
   const actions = () => props.whatsapp.actions;
@@ -121,6 +135,7 @@ export function WaContactDetail(props: {
     loading: true,
   });
   const [busy, setBusy] = createSignal(false);
+  const [confirmDelete, setConfirmDelete] = createSignal(false);
   const [draft, setDraft] = createStore<{
     name: string;
     company: string;
@@ -225,6 +240,23 @@ export function WaContactDetail(props: {
     }
   };
 
+  const deleteContact = async () => {
+    if (busy()) return;
+    setBusy(true);
+    try {
+      const target = contact();
+      await actions().deleteContacts([target]);
+      setConfirmDelete(false);
+      toast.success(t("crm.wa.contact.deleted", { count: 1 }));
+      if (props.onDeleted) props.onDeleted(target);
+      else props.onClose();
+    } catch (error) {
+      toast.error(waErrorMessage(t, error, t("crm.wa.actionFailed")));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const agentName = () => props.agents.find((agent) => agent.id === contact().agentId)?.name ?? contact().agentId;
   const connectionLabel = () =>
     props.whatsapp.connections.find((connection) => connection.connectionId === contact().connectionId)?.label ??
@@ -264,9 +296,19 @@ export function WaContactDetail(props: {
             <span class="wa-muted">{contact().phone}</span>
           </div>
         </div>
-        <IconButton variant="ghost" label={t("crm.panel.close")} onClick={props.onClose}>
-          <X aria-hidden="true" />
-        </IconButton>
+        <div class="wa-actions">
+          <IconButton
+            variant="ghost"
+            label={t("crm.wa.contact.delete")}
+            disabled={busy()}
+            onClick={() => setConfirmDelete(true)}
+          >
+            <Trash2 aria-hidden="true" />
+          </IconButton>
+          <IconButton variant="ghost" label={t("crm.panel.close")} onClick={props.onClose}>
+            <X aria-hidden="true" />
+          </IconButton>
+        </div>
       </div>
       <div class="crm-side-body">
         <div class="wa-badges">
@@ -324,7 +366,7 @@ export function WaContactDetail(props: {
           <div class="crm-field">
             <dt>{t("crm.wa.field.lastActivity")}</dt>
             <dd>
-              <span class="crm-static">{when(contact().lastMessageAt ?? contact().updatedAt)}</span>
+              <span class="crm-static">{when(contact().lastMessageAt)}</span>
             </dd>
           </div>
           <Show when={contact().city}>
@@ -810,6 +852,25 @@ export function WaContactDetail(props: {
           </ul>
         </section>
       </div>
+      <ConfirmDialog
+        open={confirmDelete()}
+        tone="destructive"
+        title={t("crm.wa.contact.deleteTitle", { name: contact().name ?? contact().phone })}
+        description={
+          <>
+            <p>{t("crm.wa.contact.deleteBody")}</p>
+            <Show
+              when={contact().blocked || contact().optInStatus === "opted_out" || contact().optInStatus === "denied"}
+            >
+              <p>{t("crm.wa.contact.deleteBodyOptOut")}</p>
+            </Show>
+          </>
+        }
+        confirmLabel={t("crm.wa.contact.deleteConfirm")}
+        pending={busy()}
+        onCancel={() => setConfirmDelete(false)}
+        onConfirm={deleteContact}
+      />
     </aside>
   );
 }

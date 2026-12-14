@@ -28,6 +28,7 @@ export interface TemporaryUpdateOptions {
   defaultManifestUrl?: string | null;
   openInstaller: (path: string) => Promise<string>;
   fetchImpl?: typeof fetch;
+  fetchTimeoutMs?: number;
   allowHttpForTests?: boolean;
   log?: (message: string) => void;
 }
@@ -138,7 +139,14 @@ export class TemporaryUpdateService extends EventEmitter {
     };
   }
 
+  #fixedManifestUrl(): string | null {
+    const fixed =
+      this.#options.defaultManifestUrl === undefined ? STUDIO_UPDATE_MANIFEST_URL : this.#options.defaultManifestUrl;
+    return fixed && isAllowedUrl(fixed, this.#allowHttp()) ? fixed : null;
+  }
+
   async loadPersistedManifestUrl(): Promise<TemporaryUpdateStatus> {
+    let persisted: string | null = null;
     try {
       const raw = await readFile(join(this.#options.userDataPath, MANIFEST_FILE), "utf8");
       const parsed = JSON.parse(raw);
@@ -147,13 +155,15 @@ export class TemporaryUpdateService extends EventEmitter {
         typeof parsed.manifestUrl === "string" &&
         isAllowedUrl(parsed.manifestUrl, this.#allowHttp())
       ) {
-        this.#set({ manifestUrl: parsed.manifestUrl });
+        persisted = parsed.manifestUrl;
       }
     } catch {}
-    if (!this.#status.manifestUrl) {
-      const fallback =
-        this.#options.defaultManifestUrl === undefined ? STUDIO_UPDATE_MANIFEST_URL : this.#options.defaultManifestUrl;
-      if (fallback && isAllowedUrl(fallback, this.#allowHttp())) this.#set({ manifestUrl: fallback });
+    const fixed = this.#fixedManifestUrl();
+    if (fixed) {
+      this.#set({ manifestUrl: fixed });
+      if (persisted !== fixed) await this.#persistManifestUrl(fixed).catch(() => undefined);
+    } else if (persisted) {
+      this.#set({ manifestUrl: persisted });
     }
     return this.getStatus();
   }
@@ -190,8 +200,8 @@ export class TemporaryUpdateService extends EventEmitter {
       errorCode: null,
     });
     try {
-      await this.#persistManifestUrl(trimmed);
-      const response = await this.#fetch(trimmed, 30_000);
+      await this.#persistManifestUrl(this.#fixedManifestUrl() ?? trimmed);
+      const response = await this.#fetch(trimmed, this.#options.fetchTimeoutMs ?? 30_000);
       if (!response.ok) {
         throw new TemporaryUpdateError(
           "manifest_unreachable",
@@ -256,7 +266,7 @@ export class TemporaryUpdateService extends EventEmitter {
     this.#set({ phase: "downloading", progress: 0, downloadedBytes: 0, message: null, errorCode: null });
     try {
       await mkdir(updatesDirectory, { recursive: true });
-      const response = await this.#fetch(manifest.installerUrl, 30_000);
+      const response = await this.#fetch(manifest.installerUrl, this.#options.fetchTimeoutMs ?? 30_000);
       if (!response.ok || !response.body) {
         throw new TemporaryUpdateError(
           "download_failed",
@@ -355,9 +365,15 @@ export class TemporaryUpdateService extends EventEmitter {
     return this.#options.allowHttpForTests === true;
   }
 
-  #fetch(url: string, timeoutMs: number): Promise<Response> {
+  async #fetch(url: string, timeoutMs: number): Promise<Response> {
     const fetchImpl = this.#options.fetchImpl ?? fetch;
-    return fetchImpl(url, { signal: AbortSignal.timeout(timeoutMs), redirect: "follow" });
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      return await fetchImpl(url, { signal: controller.signal, redirect: "follow" });
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   async #persistManifestUrl(manifestUrl: string): Promise<void> {

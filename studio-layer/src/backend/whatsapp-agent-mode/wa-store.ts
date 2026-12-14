@@ -20,6 +20,8 @@ import {
   type WaContactInput,
   type WaContactMemory,
   type WaContactMessage,
+  type WaDeleteContactItem,
+  type WaDeleteContactsResult,
   type WaFollowupWake,
   type WaMemoryKind,
   type WaOperationMode,
@@ -28,6 +30,7 @@ import {
   type WaPipelineStage,
   type WaSendJob,
   type WaSendJobKind,
+  waEffectiveMode,
 } from "./wa-types";
 
 export interface WaStoreOptions {
@@ -473,6 +476,7 @@ function decodeContact(row: DynamicRecord): WaContact {
         ? null
         : truncateWaText(nullableText(row, "summary") ?? "", WA_AGENT_MODE_LIMITS.notes),
     lastMessageAt: nullableText(row, "last_message_at"),
+    prospect: isNumber(row.prospect) && row.prospect === 1,
     nextActivityAt: nullableText(row, "next_activity_at"),
     nextActivityText:
       nullableText(row, "next_activity_text") === null
@@ -704,33 +708,24 @@ export class WaAgentModeStore {
           existing?.createdAt ?? now,
           now,
         );
-      if (existing && existing.agentId !== input.agentId) {
-        this.#db
-          .prepare("UPDATE wa_contacts SET agent_id = ?, updated_at = ? WHERE connection_id = ?")
-          .run(input.agentId, now, input.connectionId);
-        this.#db
-          .prepare("UPDATE wa_contact_memories SET agent_id = ?, updated_at = ? WHERE connection_id = ?")
-          .run(input.agentId, now, input.connectionId);
-        // History follows the connection: consent, activity and every job
-        // (not only pending ones) move too, so the operation report of the
-        // new responsible agent keeps the full connection history.
-        this.#db
-          .prepare("UPDATE wa_send_jobs SET agent_id = ?, updated_at = ? WHERE connection_id = ?")
-          .run(input.agentId, now, input.connectionId);
-        this.#db
-          .prepare("UPDATE wa_campaigns SET agent_id = ?, updated_at = ? WHERE connection_id = ?")
-          .run(input.agentId, now, input.connectionId);
-        this.#db
-          .prepare("UPDATE wa_consent_events SET agent_id = ? WHERE connection_id = ?")
-          .run(input.agentId, input.connectionId);
-        this.#db
-          .prepare("UPDATE wa_activity SET agent_id = ? WHERE connection_id = ?")
-          .run(input.agentId, input.connectionId);
+      if (!existing || existing.agentId !== input.agentId) {
+        for (const table of [
+          "wa_contacts",
+          "wa_contact_memories",
+          "wa_send_jobs",
+          "wa_campaigns",
+          "wa_consent_events",
+          "wa_activity",
+          "wa_pipelines",
+        ])
+          this.#db
+            .prepare(`UPDATE ${table} SET agent_id = ? WHERE connection_id = ? AND agent_id != ?`)
+            .run(input.agentId, input.connectionId, input.agentId);
         this.#activity({
           connectionId: input.connectionId,
           agentId: input.agentId,
           kind: "connection_agent_changed",
-          detail: { fromAgentId: existing.agentId, toAgentId: input.agentId },
+          detail: { fromAgentId: existing?.agentId ?? null, toAgentId: input.agentId },
         });
       }
       const saved = this.connectionAgent(input.connectionId);
@@ -773,11 +768,77 @@ export class WaAgentModeStore {
     return owner;
   }
 
+  #suppressionFor(
+    connectionId: string,
+    phone: string,
+  ): { kind: string; optedOutAt: string | null; source: string | null } | null {
+    try {
+      const forms = whatsAppNumberForms(phone);
+      const row = databaseRow(
+        this.#db
+          .prepare(
+            `SELECT kind, opted_out_at AS optedOutAt, source FROM wa_opt_out_suppressions
+             WHERE connection_id = ? AND phone IN (${forms.map(() => "?").join(", ")})
+             ORDER BY CASE WHEN phone = ? THEN 0 ELSE 1 END LIMIT 1`,
+          )
+          .get(connectionId, ...forms, phone),
+      );
+      if (!row) return null;
+      return {
+        kind: text(row, "kind"),
+        optedOutAt: nullableText(row, "optedOutAt"),
+        source: nullableText(row, "source"),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  #clearSuppression(connectionId: string, phone: string): void {
+    try {
+      const forms = whatsAppNumberForms(phone);
+      this.#db
+        .prepare(
+          `DELETE FROM wa_opt_out_suppressions WHERE connection_id = ? AND phone IN (${forms.map(() => "?").join(", ")})`,
+        )
+        .run(connectionId, ...forms);
+    } catch {}
+  }
+
+  #initialStage(
+    agentId: string,
+    connectionId: string,
+    pipelineId?: string | null,
+  ): { pipelineId: string; stageId: string } | null {
+    const pipelines = this.listPipelines();
+    const pipeline =
+      (pipelineId ? pipelines.find((entry) => entry.pipelineId === pipelineId) : undefined) ??
+      pipelines.find((entry) => entry.connectionId === connectionId) ??
+      pipelines.find((entry) => entry.agentId === agentId) ??
+      pipelines.find((entry) => entry.connectionId === null && entry.agentId === null) ??
+      pipelines[0] ??
+      this.ensureDefaultPipeline();
+    const stage = this.listStages(pipeline.pipelineId)[0];
+    return stage ? { pipelineId: pipeline.pipelineId, stageId: stage.stageId } : null;
+  }
+
+  #promoteContact(contactId: string): void {
+    const contact = this.contact(contactId);
+    if (!contact.prospect && contact.stageId !== null) return;
+    const initial =
+      contact.stageId === null ? this.#initialStage(contact.agentId, contact.connectionId, contact.pipelineId) : null;
+    this.#db
+      .prepare(
+        `UPDATE wa_contacts SET prospect = 0,
+           pipeline_id = coalesce(pipeline_id, ?), stage_id = coalesce(stage_id, ?), updated_at = ?
+         WHERE contact_id = ?`,
+      )
+      .run(initial?.pipelineId ?? null, initial?.stageId ?? null, this.#timestamp(), contactId);
+  }
+
   upsertContact(input: WaContactInput): WaContact {
     this.#requireOwner(input.connectionId, input.agentId);
     const phone = normalizePhone(input.phone);
-    // The store is the last line for every writer (tools, CSV, inbound):
-    // labels are trimmed and truncated to the contract limits here.
     input = {
       ...input,
       name: cleanLabel(input.name, WA_AGENT_MODE_LIMITS.name),
@@ -788,6 +849,8 @@ export class WaAgentModeStore {
       optInSource: cleanLabel(input.optInSource, WA_AGENT_MODE_LIMITS.source),
       tags: input.tags === undefined ? undefined : cleanTags(input.tags),
     };
+    const source = input.source ?? "ui";
+    const prospect = input.prospect ?? (source === "create_tool" || source === "import");
     const now = this.#timestamp();
     return withTransaction(this.#db, () => {
       const forms = whatsAppNumberForms(phone);
@@ -812,10 +875,15 @@ export class WaAgentModeStore {
         )
           .filter(([, next, current]) => next !== undefined && next !== null && next !== current)
           .map(([field]) => field);
+        const promote = existing.prospect && !prospect;
+        const initial =
+          promote && existing.stageId === null && !input.stageId
+            ? this.#initialStage(input.agentId, input.connectionId, input.pipelineId ?? existing.pipelineId)
+            : null;
         this.#db
           .prepare(
             `UPDATE wa_contacts SET phone = ?, jid = ?, name = ?, company = ?, city = ?, segment = ?, email = ?,
-               crm_customer_id = ?, pipeline_id = ?, stage_id = ?, tags_json = ?, updated_at = ?
+               crm_customer_id = ?, pipeline_id = ?, stage_id = ?, tags_json = ?, prospect = ?, updated_at = ?
              WHERE contact_id = ?`,
           )
           .run(
@@ -827,9 +895,10 @@ export class WaAgentModeStore {
             input.segment ?? existing.segment,
             input.email ?? existing.email,
             input.crmCustomerId ?? existing.crmCustomerId,
-            input.pipelineId ?? existing.pipelineId,
-            input.stageId ?? existing.stageId,
+            input.pipelineId ?? existing.pipelineId ?? initial?.pipelineId ?? null,
+            input.stageId ?? existing.stageId ?? initial?.stageId ?? null,
             JSON.stringify(input.tags ?? existing.tags),
+            promote ? 0 : existing.prospect ? 1 : 0,
             now,
             existing.contactId,
           );
@@ -839,18 +908,23 @@ export class WaAgentModeStore {
             agentId: input.agentId,
             contactId: existing.contactId,
             kind: "contact_updated",
-            detail: { fields: changedFields.join(",") },
+            detail: { fields: changedFields.join(","), source },
           });
         }
         return this.contact(existing.contactId);
       }
+      const suppression = this.#suppressionFor(input.connectionId, phone);
+      const suppressedStatus = suppression?.kind === "denied" ? "denied" : suppression ? "opted_out" : null;
+      const initial =
+        !prospect && !input.stageId ? this.#initialStage(input.agentId, input.connectionId, input.pipelineId) : null;
       const contactId = randomUUID();
       this.#db
         .prepare(
           `INSERT INTO wa_contacts
              (contact_id, connection_id, agent_id, phone, jid, name, company, city, segment, email, crm_customer_id,
-              pipeline_id, stage_id, opt_in_status, opt_in_source, tags_json, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              pipeline_id, stage_id, opt_in_status, opt_in_source, opt_out_at, blocked, prospect, tags_json,
+              created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           contactId,
@@ -864,10 +938,13 @@ export class WaAgentModeStore {
           input.segment ?? null,
           input.email ?? null,
           input.crmCustomerId ?? null,
-          input.pipelineId ?? null,
-          input.stageId ?? null,
-          input.optInStatus ?? "unknown",
-          input.optInSource ?? null,
+          input.pipelineId ?? initial?.pipelineId ?? null,
+          input.stageId ?? initial?.stageId ?? null,
+          suppressedStatus ?? input.optInStatus ?? "unknown",
+          suppression ? (suppression.source ?? "opt_out_suppression") : (input.optInSource ?? null),
+          suppression ? (suppression.optedOutAt ?? now) : null,
+          suppression?.kind === "blocked" ? 1 : 0,
+          prospect ? 1 : 0,
           JSON.stringify(input.tags ?? []),
           now,
           now,
@@ -877,7 +954,7 @@ export class WaAgentModeStore {
         agentId: input.agentId,
         contactId,
         kind: "contact_created",
-        detail: { phone },
+        detail: { phone, source, prospect, suppressed: suppression !== null },
       });
       return this.contact(contactId);
     });
@@ -911,8 +988,9 @@ export class WaAgentModeStore {
     stageId?: string;
     query?: string;
     limit?: number;
+    includeProspects?: boolean;
   }): WaContact[] {
-    const clauses: string[] = [];
+    const clauses: string[] = filter.includeProspects ? [] : ["prospect = 0"];
     const params: string[] = [];
     if (filter.agentId) {
       clauses.push("agent_id = ?");
@@ -1028,6 +1106,123 @@ export class WaAgentModeStore {
     return this.contact(contactId);
   }
 
+  deleteContacts(items: WaDeleteContactItem[]): WaDeleteContactsResult {
+    if (items.length === 0)
+      throw new WaAgentModeError(
+        "invalid_delete_contacts",
+        "Nenhum contato selecionado para excluir. Selecione ao menos um contato e tente de novo.",
+      );
+    if (items.length > 1000)
+      throw new WaAgentModeError(
+        "invalid_delete_contacts",
+        "Exclusão recusada: no máximo 1000 contatos por vez. Selecione menos contatos e tente de novo.",
+      );
+    const seen = new Set<string>();
+    const unique = items.filter((item) => {
+      const key = `${item.agentId}\u0000${item.connectionId}\u0000${item.contactId}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+    return withTransaction(this.#db, () => {
+      const contacts = unique.map((item) => this.scopedContact(item.agentId, item.connectionId, item.contactId));
+      const sending = contacts.find((contact) => {
+        const row = databaseRow(
+          this.#db
+            .prepare("SELECT count(*) AS total FROM wa_send_jobs WHERE contact_id = ? AND status = 'sending'")
+            .get(contact.contactId),
+        );
+        return row !== null && num(row, "total") > 0;
+      });
+      if (sending)
+        throw new WaAgentModeError(
+          "contact_sending",
+          `Não exclui agora: ${sending.name ?? sending.phone} tem uma mensagem sendo enviada neste momento. Espere o envio terminar (enviada ou falhou) e exclua de novo; nenhum contato do lote foi excluído.`,
+        );
+      const now = this.#timestamp();
+      let cancelledJobs = 0;
+      let memories = 0;
+      let suppressions = 0;
+      const campaignIds = new Set<string>();
+      for (const contact of contacts) {
+        const pending = databaseRow(
+          this.#db
+            .prepare(
+              "SELECT count(*) AS total FROM wa_send_jobs WHERE contact_id = ? AND status IN ('awaiting_approval', 'queued')",
+            )
+            .get(contact.contactId),
+        );
+        cancelledJobs += pending ? num(pending, "total") : 0;
+        const memoryRows = databaseRow(
+          this.#db
+            .prepare("SELECT count(*) AS total FROM wa_contact_memories WHERE contact_id = ?")
+            .get(contact.contactId),
+        );
+        memories += memoryRows ? num(memoryRows, "total") : 0;
+        for (const row of databaseRows(
+          this.#db
+            .prepare("SELECT DISTINCT campaign_id AS campaignId FROM wa_campaign_recipients WHERE contact_id = ?")
+            .all(contact.contactId),
+        ))
+          campaignIds.add(text(row, "campaignId"));
+        const suppressionKind = contact.blocked
+          ? "blocked"
+          : contact.optInStatus === "opted_out" || contact.optInStatus === "denied"
+            ? contact.optInStatus
+            : null;
+        if (suppressionKind) {
+          this.#db
+            .prepare(
+              `INSERT INTO wa_opt_out_suppressions (connection_id, phone, kind, opted_out_at, source, created_at)
+               VALUES (?, ?, ?, ?, ?, ?)
+               ON CONFLICT(connection_id, phone) DO UPDATE SET
+                 kind = excluded.kind, opted_out_at = excluded.opted_out_at,
+                 source = excluded.source, created_at = excluded.created_at`,
+            )
+            .run(
+              contact.connectionId,
+              contact.phone,
+              suppressionKind,
+              contact.optOutAt ?? now,
+              contact.optInSource ?? "contact_deleted",
+              now,
+            );
+          suppressions += 1;
+        }
+        this.#activity({
+          connectionId: contact.connectionId,
+          agentId: contact.agentId,
+          contactId: contact.contactId,
+          kind: "contact_deleted",
+          detail: {
+            phone: contact.phone,
+            name: contact.name,
+            prospect: contact.prospect,
+            optInStatus: contact.optInStatus,
+            blocked: contact.blocked,
+            suppression: suppressionKind !== null,
+          },
+        });
+      }
+      for (const contact of contacts) {
+        this.#db.prepare("UPDATE wa_activity SET contact_id = NULL WHERE contact_id = ?").run(contact.contactId);
+        this.#db.prepare("DELETE FROM wa_campaign_recipients WHERE contact_id = ?").run(contact.contactId);
+        this.#db.prepare("DELETE FROM wa_send_jobs WHERE contact_id = ?").run(contact.contactId);
+        this.#db.prepare("DELETE FROM wa_consent_events WHERE contact_id = ?").run(contact.contactId);
+        this.#db.prepare("DELETE FROM wa_contact_memories WHERE contact_id = ?").run(contact.contactId);
+        this.#db.prepare("DELETE FROM wa_contacts WHERE contact_id = ?").run(contact.contactId);
+      }
+      for (const campaignId of campaignIds) this.#maybeCompleteCampaign(campaignId);
+      return {
+        deleted: contacts.length,
+        contactIds: contacts.map((contact) => contact.contactId),
+        cancelledJobs,
+        memories,
+        suppressions,
+      };
+    });
+  }
+
   recordConsent(input: {
     agentId: string;
     connectionId: string;
@@ -1036,9 +1231,11 @@ export class WaAgentModeStore {
     source: string;
     detail?: string;
   }): WaContact {
-    this.scopedContact(input.agentId, input.connectionId, input.contactId);
+    const consentContact = this.scopedContact(input.agentId, input.connectionId, input.contactId);
     const now = this.#timestamp();
     return withTransaction(this.#db, () => {
+      if (input.kind === "opt_in" || input.kind === "unblock")
+        this.#clearSuppression(input.connectionId, consentContact.phone);
       this.#db
         .prepare(
           `INSERT INTO wa_consent_events (event_id, contact_id, connection_id, agent_id, kind, source, detail, created_at)
@@ -1100,6 +1297,8 @@ export class WaAgentModeStore {
       agentId: input.agentId,
       phone: input.phone,
       name: input.name ?? null,
+      source: "inbound",
+      prospect: false,
     });
     const now = this.#timestamp();
     const hadFollowup = contact.nextActivityAt !== null;
@@ -1282,7 +1481,7 @@ export class WaAgentModeStore {
   }
 
   effectiveMode(owner: WaConnectionAgent, contact: WaContact): WaOperationMode {
-    return contact.modeOverride ?? owner.mode;
+    return waEffectiveMode(owner.mode, contact.modeOverride);
   }
 
   #dayStartIso(connectionId: string): string {
@@ -1310,9 +1509,12 @@ export class WaAgentModeStore {
       this.#db
         .prepare(
           `SELECT count(*) AS total FROM wa_send_jobs
-           WHERE connection_id = ? AND ((status = 'sent' AND sent_at >= ?) OR status IN ('sending', 'uncertain'))`,
+           WHERE connection_id = ? AND (
+             (status = 'sent' AND sent_at >= ?)
+             OR (status IN ('sending', 'uncertain') AND updated_at >= ?)
+           )`,
         )
-        .get(connectionId, dayStart),
+        .get(connectionId, dayStart, dayStart),
     );
     return row ? num(row, "total") : 0;
   }
@@ -1383,6 +1585,8 @@ export class WaAgentModeStore {
           "idempotency_key_out_of_scope",
           "Esta chave de idempotência já foi usada em outro escopo. Gere uma chave nova para este envio.",
         );
+      if (["awaiting_approval", "queued", "sending", "sent", "uncertain"].includes(existing.status))
+        this.#promoteContact(input.contactId);
       return existing;
     }
     if (contact.blocked)
@@ -1458,6 +1662,7 @@ export class WaAgentModeStore {
     ).map(decodeJob);
     const duplicate = recentJobs.find((job) => job.body.trim().replace(/\s+/g, " ").toLowerCase() === normalizedBody);
     if (duplicate) {
+      this.#promoteContact(input.contactId);
       if (input.ownerImmediate && duplicate.status === "queued") {
         const now = this.#timestamp();
         this.#db
@@ -1520,6 +1725,7 @@ export class WaAgentModeStore {
           now,
           now,
         );
+      this.#promoteContact(input.contactId);
       this.#activity({
         connectionId: input.connectionId,
         agentId: input.agentId,
@@ -1535,6 +1741,28 @@ export class WaAgentModeStore {
         },
       });
       return this.job(jobId);
+    });
+  }
+
+  enqueueSendToPhone(input: {
+    contact: WaContactInput;
+    send: Omit<Parameters<WaAgentModeStore["enqueueSend"]>[0], "agentId" | "connectionId" | "contactId">;
+  }): { contact: WaContact; job: WaSendJob; createdContact: boolean } {
+    return withTransaction(this.#db, () => {
+      const before = this.contactByPhone(input.contact.agentId, input.contact.connectionId, input.contact.phone);
+      const contact = this.upsertContact(input.contact);
+      const job = this.enqueueSend({
+        ...input.send,
+        agentId: input.contact.agentId,
+        connectionId: input.contact.connectionId,
+        contactId: contact.contactId,
+      });
+      if (before === null && !["awaiting_approval", "queued", "sending", "sent", "uncertain"].includes(job.status))
+        throw new WaAgentModeError(
+          `job_${job.status}`,
+          "Nenhuma mensagem foi enfileirada para este número, então nenhum contato novo foi criado no CRM.",
+        );
+      return { contact: this.contact(contact.contactId), job, createdContact: before === null };
     });
   }
 
@@ -1808,6 +2036,7 @@ export class WaAgentModeStore {
           jobId,
         );
       if (outcome === "sent") {
+        this.#promoteContact(job.contactId);
         this.#db
           .prepare("UPDATE wa_contacts SET last_message_at = ?, updated_at = ? WHERE contact_id = ?")
           .run(now, now, job.contactId);
@@ -2286,7 +2515,12 @@ export class WaAgentModeStore {
     stageId: string,
     position = 0,
   ): WaContact {
-    this.scopedContact(agentId, connectionId, contactId);
+    const moving = this.scopedContact(agentId, connectionId, contactId);
+    if (moving.prospect)
+      throw new WaAgentModeError(
+        "contact_prospect",
+        "Este número ainda é só um candidato de lista/pesquisa e não está no CRM visível: etapa só existe depois da primeira mensagem real (envio enfileirado) ou de a pessoa escrever. Não invente etapa para quem nunca conversou.",
+      );
     const row = databaseRow(this.#db.prepare("SELECT * FROM wa_pipeline_stages WHERE stage_id = ?").get(stageId));
     if (!row)
       throw new WaAgentModeError(
@@ -2699,6 +2933,8 @@ export class WaAgentModeStore {
               cleanLabel(input.optInSource, WA_AGENT_MODE_LIMITS.source) ??
               "csv_opt_in_column")
             : null,
+          source: "csv",
+          prospect: false,
         }),
       );
     });
@@ -2773,6 +3009,8 @@ export class WaAgentModeStore {
         email: entry.email ?? null,
         pipelineId: input.pipelineId ?? null,
         stageId: input.stageId ?? null,
+        source: "import",
+        prospect: true,
       });
       if (before) existing.push(contact);
       else created.push(contact);
@@ -2884,7 +3122,7 @@ export class WaAgentModeStore {
         .prepare(
           `SELECT coalesce(s.name, 'sem etapa') AS stage, count(*) AS total
            FROM wa_contacts c LEFT JOIN wa_pipeline_stages s ON s.stage_id = c.stage_id
-           WHERE c.agent_id = ? ${input.connectionId ? "AND c.connection_id = ?" : ""}
+           WHERE c.agent_id = ? AND c.prospect = 0 ${input.connectionId ? "AND c.connection_id = ?" : ""}
            GROUP BY stage ORDER BY total DESC`,
         )
         .all(input.agentId, ...scopeParams),
@@ -3053,10 +3291,12 @@ export class WaAgentModeStore {
     };
     return {
       connections: count("wa_connection_agents"),
-      contacts: count("wa_contacts"),
+      contacts: count("wa_contacts", agentId ? "AND prospect = 0" : "WHERE prospect = 0"),
       optedOutContacts: count(
         "wa_contacts",
-        agentId ? "AND opt_in_status = 'opted_out'" : "WHERE opt_in_status = 'opted_out'",
+        agentId
+          ? "AND prospect = 0 AND opt_in_status = 'opted_out'"
+          : "WHERE prospect = 0 AND opt_in_status = 'opted_out'",
       ),
       campaigns: count("wa_campaigns"),
       queuedJobs: count("wa_send_jobs", agentId ? "AND status = 'queued'" : "WHERE status = 'queued'"),

@@ -2987,7 +2987,14 @@ export async function createApplicationServices({
   });
   const whatsappAgentModeStore = new WaAgentModeStore({ db: store.database.connection });
   whatsappAgentModeStore.recoverInterruptedJobs();
-  const whatsappAgentMode = createWaAgentModeOperations(whatsappAgentModeStore);
+  const whatsappAgentMode = createWaAgentModeOperations(whatsappAgentModeStore, (connectionId) => {
+    void Effect.runPromise(messaging.markWhatsAppAgentControlled(connectionId)).catch((error: unknown) =>
+      logger.warn(
+        "[whatsapp-agent-mode] Não foi possível gravar a intenção do terceiro modo na credencial ao converter pelo painel; o dono já está salvo e as guardas usam dono ou intenção.",
+        { connectionId, error: error instanceof Error ? error.message : String(error) },
+      ),
+    );
+  });
   const whatsappAgentModeDispatcher = createWaAgentModeDispatcher({
     store: whatsappAgentModeStore,
     post: (connectionId, placeId, markdown) => service.messaging.deliver(connectionId, placeId, markdown),

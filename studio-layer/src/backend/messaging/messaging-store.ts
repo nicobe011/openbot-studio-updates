@@ -294,6 +294,12 @@ export class MessagingStore {
       .run(connectionId, sender.id, sender.kind, sender.name, new Date().toISOString());
   }
 
+  clearPings(connectionId: string): void {
+    this.#database.connection
+      .prepare("DELETE FROM projection_messaging_pings WHERE connection_id = ?")
+      .run(connectionId);
+  }
+
   removeAllowedSender(connectionId: string, senderId: string): void {
     this.#database.connection
       .prepare("DELETE FROM projection_messaging_allowed_senders WHERE connection_id = ? AND sender_id = ?")

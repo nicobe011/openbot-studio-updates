@@ -6,10 +6,7 @@ export const WA_CONTACT_MEMORY_PROMPT_LIMIT = 12;
 export const WA_CONTACT_MEMORY_PROMPT_CHARACTERS = 300;
 export const WA_CONTACT_SUMMARY_PROMPT_CHARACTERS = 600;
 
-export function waConnectionAgent(
-  store: WaAgentModeStore | null,
-  connectionId: string,
-): WaConnectionAgent | null {
+export function waConnectionAgent(store: WaAgentModeStore | null, connectionId: string): WaConnectionAgent | null {
   if (!store) return null;
   try {
     return store.connectionAgent(connectionId);
@@ -19,15 +16,19 @@ export function waConnectionAgent(
 }
 
 export function waPhoneFromAuthorId(authorId: string): string | null {
+  const trimmed = authorId.trim();
+  if (trimmed.includes("@") && !trimmed.endsWith("@s.whatsapp.net")) return null;
+  const user = (trimmed.split("@")[0] ?? "").split(":")[0] ?? "";
+  if (!/^\+?\d+$/.test(user)) return null;
   try {
-    return normalizePhone(authorId.split("@")[0] ?? "");
+    return normalizePhone(user);
   } catch {
     return null;
   }
 }
 
 export function waPhoneFromChannelId(platformChannelId: string): string | null {
-  if (platformChannelId.endsWith("@g.us")) return null;
+  if (!platformChannelId.trim().endsWith("@s.whatsapp.net")) return null;
   return waPhoneFromAuthorId(platformChannelId);
 }
 
@@ -50,21 +51,18 @@ export function waInboundGate(
     text: input.text,
     name: input.name ?? null,
   });
-  const reason = optedOut || contact.optInStatus === "opted_out" || contact.optInStatus === "denied"
-    ? "opted_out"
-    : contact.blocked
-      ? "blocked"
-      : contact.paused
-        ? "paused"
-        : null;
+  const reason =
+    optedOut || contact.optInStatus === "opted_out" || contact.optInStatus === "denied"
+      ? "opted_out"
+      : contact.blocked
+        ? "blocked"
+        : contact.paused
+          ? "paused"
+          : null;
   return { owner, contact, wakeAgent: reason === null, reason };
 }
 
-export function waContactByPhone(
-  store: WaAgentModeStore,
-  owner: WaConnectionAgent,
-  phone: string,
-): WaContact | null {
+export function waContactByPhone(store: WaAgentModeStore, owner: WaConnectionAgent, phone: string): WaContact | null {
   try {
     return store.contactByPhone(owner.agentId, owner.connectionId, phone);
   } catch {
@@ -79,6 +77,7 @@ export interface WaContactPromptContext {
   effectiveMode: WaConnectionAgent["mode"];
   optInStatus: WaContact["optInStatus"];
   paused: boolean;
+  stageName: string | null;
   summary: string | null;
   memories: readonly { kind: string; content: string }[];
 }
@@ -101,6 +100,14 @@ export function waContactPromptContext(
   } catch {
     memories = [];
   }
+  let stageName: string | null = null;
+  if (contact.pipelineId && contact.stageId) {
+    try {
+      stageName = store.listStages(contact.pipelineId).find((stage) => stage.stageId === contact.stageId)?.name ?? null;
+    } catch {
+      stageName = null;
+    }
+  }
   return {
     connectionId: owner.connectionId,
     contactId: contact.contactId,
@@ -108,6 +115,7 @@ export function waContactPromptContext(
     effectiveMode: store.effectiveMode(owner, contact),
     optInStatus: contact.optInStatus,
     paused: contact.paused,
+    stageName,
     summary: contact.summary?.slice(0, WA_CONTACT_SUMMARY_PROMPT_CHARACTERS) ?? null,
     memories,
   };
@@ -123,25 +131,23 @@ export function waEnqueueFinalAnswer(
   input: { phone: string; body: string; idempotencyKey: string; name?: string | null },
 ): WaFinalAnswerOutcome {
   try {
-    const contact =
-      waContactByPhone(store, owner, input.phone) ??
-      store.upsertContact({
+    const { job } = store.enqueueSendToPhone({
+      contact: {
         connectionId: owner.connectionId,
         agentId: owner.agentId,
         phone: input.phone,
         name: input.name ?? null,
-      });
-    const job = store.enqueueSend({
-      agentId: owner.agentId,
-      connectionId: owner.connectionId,
-      contactId: contact.contactId,
-      body: input.body,
-      idempotencyKey: input.idempotencyKey,
-      proactive: false,
+        source: "final_answer",
+        prospect: false,
+      },
+      send: {
+        body: input.body,
+        idempotencyKey: input.idempotencyKey,
+        proactive: false,
+      },
     });
     if (job.status === "awaiting_approval") return { status: "awaiting_approval", job };
-    if (job.status === "queued" || job.status === "sending" || job.status === "sent")
-      return { status: "queued", job };
+    if (job.status === "queued" || job.status === "sending" || job.status === "sent") return { status: "queued", job };
     return { status: "suppressed", code: `job_${job.status}` };
   } catch (error) {
     if (error instanceof WaAgentModeError) return { status: "suppressed", code: error.code };

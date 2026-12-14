@@ -42,6 +42,7 @@ export interface WhatsAppInboundContext {
   threadOf(messageId: string): string | null;
   numberForLid(lid: string): Promise<string | null>;
   historyOnly?: boolean;
+  upsertType?: string;
 }
 
 export type WhatsAppEvent =
@@ -116,6 +117,8 @@ export async function whatsAppInbound(
   });
   if (decision.type === "ignore") return null;
   const historyOnly = decision.type === "save" || context.historyOnly === true || age > MESSAGE_MAX_AGE_MS;
+  const historySync =
+    context.upsertType !== undefined && context.upsertType !== "notify" && sentAt(message) < context.openedAt;
   const authorId = authorNumber ?? userOf(authorJid) ?? context.me.number;
   if (protocol) {
     applyChange(protocol, chatJid, authorId, context.chats);
@@ -205,6 +208,7 @@ export async function whatsAppInbound(
     requiresLink: isGroup && !namesMe && !repliesToPost && !everyMessage,
     ...(everyMessage && (namesMe || repliesToPost) ? { mentioned: true } : {}),
     ...(key.fromMe ? { fromMe: true } : {}),
+    ...(historySync ? { historySync: true } : {}),
     ...(contentKind ? { contentKind } : {}),
     authorId,
     text: withMentions(text, mentioned, mentionsOfMe),

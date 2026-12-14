@@ -5,7 +5,6 @@ import {
 import { sourceText } from "@openbot/i18n/source";
 import {
   decodeRemoteWaAgentModeActivityList,
-  decodeRemoteWaAgentModeContactMessageList,
   decodeRemoteWaAgentModeCampaign,
   decodeRemoteWaAgentModeCampaignList,
   decodeRemoteWaAgentModeCampaignStats,
@@ -13,7 +12,9 @@ import {
   decodeRemoteWaAgentModeConnectionAgentList,
   decodeRemoteWaAgentModeContact,
   decodeRemoteWaAgentModeContactList,
+  decodeRemoteWaAgentModeContactMessageList,
   decodeRemoteWaAgentModeCreateCampaignResult,
+  decodeRemoteWaAgentModeDeleteContactsResult,
   decodeRemoteWaAgentModeImportContactsCsvResult,
   decodeRemoteWaAgentModeMemory,
   decodeRemoteWaAgentModeMemoryList,
@@ -47,6 +48,7 @@ import {
   parseWaAgentModeCreateCampaign,
   parseWaAgentModeCreatePipeline,
   parseWaAgentModeCreateStage,
+  parseWaAgentModeDeleteContacts,
   parseWaAgentModeEnqueueSend,
   parseWaAgentModeImportContactsCsv,
   parseWaAgentModeJobs,
@@ -127,6 +129,16 @@ export function whatsappAgentModeIpcHandlers({
         remote: (input, serverId) =>
           remote(serverId, WHATSAPP_AGENT_MODE_ROUTES.updateContact, decodeRemoteWaAgentModeContact, input),
       }),
+      deleteContacts: scopedHandler(parseWaAgentModeDeleteContacts, {
+        local: (input) => whatsappAgentMode.deleteContacts(input),
+        remote: (input, serverId) =>
+          remote(
+            serverId,
+            WHATSAPP_AGENT_MODE_ROUTES.deleteContacts,
+            decodeRemoteWaAgentModeDeleteContactsResult,
+            input,
+          ),
+      }),
       recordConsent: scopedHandler(parseWaAgentModeRecordConsent, {
         local: (input) => whatsappAgentMode.recordConsent(input),
         remote: (input, serverId) =>
@@ -165,22 +177,12 @@ export function whatsappAgentModeIpcHandlers({
       listPipelines: scopedQueryHandler({
         local: () => whatsappAgentMode.listPipelines(),
         remote: (serverId) =>
-          remote(
-            serverId,
-            WHATSAPP_AGENT_MODE_ROUTES.listPipelines,
-            decodeRemoteWaAgentModePipelineWithStagesList,
-            {},
-          ),
+          remote(serverId, WHATSAPP_AGENT_MODE_ROUTES.listPipelines, decodeRemoteWaAgentModePipelineWithStagesList, {}),
       }),
       createPipeline: scopedHandler(parseWaAgentModeCreatePipeline, {
         local: (input) => whatsappAgentMode.createPipeline(input),
         remote: (input, serverId) =>
-          remote(
-            serverId,
-            WHATSAPP_AGENT_MODE_ROUTES.createPipeline,
-            decodeRemoteWaAgentModePipelineWithStages,
-            input,
-          ),
+          remote(serverId, WHATSAPP_AGENT_MODE_ROUTES.createPipeline, decodeRemoteWaAgentModePipelineWithStages, input),
       }),
       createStage: scopedHandler(parseWaAgentModeCreateStage, {
         local: (input) => whatsappAgentMode.createStage(input),
@@ -195,12 +197,7 @@ export function whatsappAgentModeIpcHandlers({
       reorderStages: scopedHandler(parseWaAgentModeReorderStages, {
         local: (input) => whatsappAgentMode.reorderStages(input),
         remote: (input, serverId) =>
-          remote(
-            serverId,
-            WHATSAPP_AGENT_MODE_ROUTES.reorderStages,
-            decodeRemoteWaAgentModePipelineStageList,
-            input,
-          ),
+          remote(serverId, WHATSAPP_AGENT_MODE_ROUTES.reorderStages, decodeRemoteWaAgentModePipelineStageList, input),
       }),
       moveContactToStage: scopedHandler(parseWaAgentModeMoveContactToStage, {
         local: (input) => whatsappAgentMode.moveContactToStage(input),

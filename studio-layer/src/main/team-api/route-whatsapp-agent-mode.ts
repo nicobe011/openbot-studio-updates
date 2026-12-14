@@ -18,6 +18,7 @@ import {
   parseWaAgentModeCreateCampaign,
   parseWaAgentModeCreatePipeline,
   parseWaAgentModeCreateStage,
+  parseWaAgentModeDeleteContacts,
   parseWaAgentModeEnqueueSend,
   parseWaAgentModeImportContactsCsv,
   parseWaAgentModeJobs,
@@ -77,7 +78,10 @@ export async function routeWhatsappAgentMode(
   const body = await readJson(request);
   switch (path) {
     case WHATSAPP_AGENT_MODE_ROUTES.overview:
-      return json(200, run(() => whatsappAgentMode.overview(parse(parseWaAgentModeOverview, body))));
+      return json(
+        200,
+        run(() => whatsappAgentMode.overview(parse(parseWaAgentModeOverview, body))),
+      );
     case WHATSAPP_AGENT_MODE_ROUTES.listConnectionAgents:
       return json(
         200,
@@ -91,33 +95,71 @@ export async function routeWhatsappAgentMode(
     case WHATSAPP_AGENT_MODE_ROUTES.listContacts:
       return json(200, fitted(run(() => whatsappAgentMode.listContacts(parse(parseWaAgentModeContacts, body)))));
     case WHATSAPP_AGENT_MODE_ROUTES.upsertContact:
-      return json(200, run(() => whatsappAgentMode.upsertContact(parse(parseWaAgentModeContact, body))));
+      return json(
+        200,
+        run(() => whatsappAgentMode.upsertContact(parse(parseWaAgentModeContact, body))),
+      );
     case WHATSAPP_AGENT_MODE_ROUTES.updateContact:
-      return json(200, run(() => whatsappAgentMode.updateContact(parse(parseWaAgentModeUpdateContact, body))));
+      return json(
+        200,
+        run(() => whatsappAgentMode.updateContact(parse(parseWaAgentModeUpdateContact, body))),
+      );
+    case WHATSAPP_AGENT_MODE_ROUTES.deleteContacts:
+      return json(
+        200,
+        run(() => whatsappAgentMode.deleteContacts(parse(parseWaAgentModeDeleteContacts, body))),
+      );
     case WHATSAPP_AGENT_MODE_ROUTES.recordConsent:
-      return json(200, run(() => whatsappAgentMode.recordConsent(parse(parseWaAgentModeRecordConsent, body))));
+      return json(
+        200,
+        run(() => whatsappAgentMode.recordConsent(parse(parseWaAgentModeRecordConsent, body))),
+      );
     case WHATSAPP_AGENT_MODE_ROUTES.listMemories:
       return json(200, fitted(run(() => whatsappAgentMode.listMemories(parse(parseWaAgentModeMemories, body)))));
     case WHATSAPP_AGENT_MODE_ROUTES.addMemory:
-      return json(200, run(() => whatsappAgentMode.addMemory(parse(parseWaAgentModeAddMemory, body))));
+      return json(
+        200,
+        run(() => whatsappAgentMode.addMemory(parse(parseWaAgentModeAddMemory, body))),
+      );
     case WHATSAPP_AGENT_MODE_ROUTES.listJobs:
       return json(200, fitted(run(() => whatsappAgentMode.listJobs(parse(parseWaAgentModeJobs, body)))));
     case WHATSAPP_AGENT_MODE_ROUTES.enqueueSend:
-      return json(200, run(() => whatsappAgentMode.enqueueSend(parse(parseWaAgentModeEnqueueSend, body))));
+      return json(
+        200,
+        run(() => whatsappAgentMode.enqueueSend(parse(parseWaAgentModeEnqueueSend, body))),
+      );
     case WHATSAPP_AGENT_MODE_ROUTES.approveJob:
-      return json(200, run(() => whatsappAgentMode.approveJob(parse(parseWaAgentModeApproveJob, body))));
+      return json(
+        200,
+        run(() => whatsappAgentMode.approveJob(parse(parseWaAgentModeApproveJob, body))),
+      );
     case WHATSAPP_AGENT_MODE_ROUTES.cancelJob:
-      return json(200, run(() => whatsappAgentMode.cancelJob(parse(parseWaAgentModeCancelJob, body))));
+      return json(
+        200,
+        run(() => whatsappAgentMode.cancelJob(parse(parseWaAgentModeCancelJob, body))),
+      );
     case WHATSAPP_AGENT_MODE_ROUTES.listPipelines:
       return json(200, fitted(run(() => whatsappAgentMode.listPipelines())));
     case WHATSAPP_AGENT_MODE_ROUTES.createPipeline:
-      return json(200, run(() => whatsappAgentMode.createPipeline(parse(parseWaAgentModeCreatePipeline, body))));
+      return json(
+        200,
+        run(() => whatsappAgentMode.createPipeline(parse(parseWaAgentModeCreatePipeline, body))),
+      );
     case WHATSAPP_AGENT_MODE_ROUTES.createStage:
-      return json(200, run(() => whatsappAgentMode.createStage(parse(parseWaAgentModeCreateStage, body))));
+      return json(
+        200,
+        run(() => whatsappAgentMode.createStage(parse(parseWaAgentModeCreateStage, body))),
+      );
     case WHATSAPP_AGENT_MODE_ROUTES.renameStage:
-      return json(200, run(() => whatsappAgentMode.renameStage(parse(parseWaAgentModeRenameStage, body))));
+      return json(
+        200,
+        run(() => whatsappAgentMode.renameStage(parse(parseWaAgentModeRenameStage, body))),
+      );
     case WHATSAPP_AGENT_MODE_ROUTES.reorderStages:
-      return json(200, run(() => whatsappAgentMode.reorderStages(parse(parseWaAgentModeReorderStages, body))));
+      return json(
+        200,
+        run(() => whatsappAgentMode.reorderStages(parse(parseWaAgentModeReorderStages, body))),
+      );
     case WHATSAPP_AGENT_MODE_ROUTES.moveContactToStage:
       return json(
         200,
@@ -136,7 +178,10 @@ export async function routeWhatsappAgentMode(
         run(() => whatsappAgentMode.setCampaignStatus(parse(parseWaAgentModeSetCampaignStatus, body))),
       );
     case WHATSAPP_AGENT_MODE_ROUTES.campaignStats:
-      return json(200, run(() => whatsappAgentMode.campaignStats(parse(parseWaAgentModeCampaignStats, body))));
+      return json(
+        200,
+        run(() => whatsappAgentMode.campaignStats(parse(parseWaAgentModeCampaignStats, body))),
+      );
     case WHATSAPP_AGENT_MODE_ROUTES.importContactsCsv:
       return json(
         200,

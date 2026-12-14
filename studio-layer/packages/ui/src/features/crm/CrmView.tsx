@@ -198,6 +198,10 @@ export function CrmView(props: CrmViewProps) {
                       setWaSelected(next);
                       setWaRefresh((value) => value + 1);
                     }}
+                    onDeleted={() => {
+                      setWaSelected(null);
+                      setWaRefresh((value) => value + 1);
+                    }}
                   />
                 )}
               </Show>

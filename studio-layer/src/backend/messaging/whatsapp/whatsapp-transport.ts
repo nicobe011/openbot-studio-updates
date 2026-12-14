@@ -82,8 +82,8 @@ export class WhatsAppTransport implements MessagingTransport {
       session.onUpsert(({ messages, type }) => {
         const upsertWindow = session.upsertWindow();
         for (const message of messages) {
-          if (freshUpsert(type, message, upsertWindow)) this.#enqueue(message, true);
-          else if (type === "append") this.#enqueue(message, false, true);
+          if (freshUpsert(type, message, upsertWindow)) this.#enqueue(message, true, false, type);
+          else if (type === "append") this.#enqueue(message, false, true, type);
         }
       }),
     );
@@ -117,9 +117,9 @@ export class WhatsAppTransport implements MessagingTransport {
     yield* this.#handle.session.stop();
   });
 
-  #enqueue(message: WAMessage, live: boolean, historyOnly = false): void {
+  #enqueue(message: WAMessage, live: boolean, historyOnly = false, upsertType?: string): void {
     this.#reading = this.#reading
-      .then(() => this.#read(message, live, historyOnly))
+      .then(() => this.#read(message, live, historyOnly, upsertType))
       .catch((cause: unknown) => {
         logger.warn("A WhatsApp message could not be read.", {
           cause: cause instanceof Error ? cause.name : "unknown",
@@ -127,7 +127,7 @@ export class WhatsAppTransport implements MessagingTransport {
       });
   }
 
-  async #read(message: WAMessage, live: boolean, historyOnly: boolean): Promise<void> {
+  async #read(message: WAMessage, live: boolean, historyOnly: boolean, upsertType?: string): Promise<void> {
     const dedupKey = whatsAppDedupKey(message);
     if (!dedupKey || message.messageStubType === proto.WebMessageInfo.StubType.CIPHERTEXT) return;
     if (historyOnly ? this.#seen.has(dedupKey) : this.#remember(dedupKey)) return;
@@ -148,6 +148,7 @@ export class WhatsAppTransport implements MessagingTransport {
           return pn ? (jidNormalizedUser(pn).split("@")[0]?.split(":")[0] ?? null) : null;
         },
         historyOnly,
+        upsertType,
       });
     } catch (cause) {
       logger.warn("A WhatsApp message could not be read.", { cause: cause instanceof Error ? cause.name : "unknown" });

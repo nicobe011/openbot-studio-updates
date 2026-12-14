@@ -23,6 +23,7 @@ export const WHATSAPP_AGENT_MODE_ROUTES = {
   listContacts: "/v1/whatsapp-agent-mode/list-contacts",
   upsertContact: "/v1/whatsapp-agent-mode/upsert-contact",
   updateContact: "/v1/whatsapp-agent-mode/update-contact",
+  deleteContacts: "/v1/whatsapp-agent-mode/delete-contacts",
   recordConsent: "/v1/whatsapp-agent-mode/record-consent",
   listMemories: "/v1/whatsapp-agent-mode/list-memories",
   addMemory: "/v1/whatsapp-agent-mode/add-memory",
@@ -145,7 +146,7 @@ const contact = fields(
     createdAt: timestamp,
     updatedAt: timestamp,
   },
-  { city: nullableName, segment: nullableName },
+  { city: nullableName, segment: nullableName, prospect: boolean },
 );
 
 const memory = fields({
@@ -334,6 +335,19 @@ export const WHATSAPP_AGENT_MODE_CODECS: ReadonlyMap<string, OptionalRouteCodec>
         ),
       }),
       contact,
+    ),
+  ],
+  [
+    WHATSAPP_AGENT_MODE_ROUTES.deleteContacts,
+    adminRoute(
+      fields({ items: list(fields(scoped), 1_000) }),
+      fields({
+        deleted: ranged(0, 1_000),
+        contactIds: ids(1_000),
+        cancelledJobs: count,
+        memories: count,
+        suppressions: count,
+      }),
     ),
   ],
   [

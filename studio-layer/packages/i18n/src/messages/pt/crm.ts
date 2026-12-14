@@ -429,7 +429,8 @@ export const messages = {
   "crm.wa.table.lastActivity": "Última atividade",
   "crm.wa.table.none": "Nenhum contato de WhatsApp ainda",
   "crm.wa.table.number": "Meu número",
-  "crm.wa.board.howItWorks": "Cada coluna é uma etapa do funil e cada cartão é um contato. Arraste o cartão pra outra coluna (ou use o menu ⋯ do cartão) pra mudar a etapa. Clique no cartão pra abrir a ficha completa do contato.",
+  "crm.wa.board.howItWorks":
+    "Cada coluna é uma etapa do funil e cada cartão é um contato. Arraste o cartão pra outra coluna (ou use o menu ⋯ do cartão) pra mudar a etapa. Clique no cartão pra abrir a ficha completa do contato.",
   "crm.wa.table.count": { one: "{count} contato", other: "{count} contatos" },
   "crm.wa.status.new": "Novo",
   "crm.wa.status.inConversation": "Em conversa",
@@ -475,6 +476,21 @@ export const messages = {
   "crm.wa.contact.optOut": "Marcar que pediu pra parar (opt-out)",
   "crm.wa.contact.block": "Bloquear",
   "crm.wa.contact.unblock": "Desbloquear",
+
+  "crm.wa.contact.delete": "Excluir contato",
+  "crm.wa.contact.deleteTitle": "Excluir {name}?",
+  "crm.wa.contact.deleteBody":
+    "Isso apaga o contato do CRM do WhatsApp, junto com a memória privada e o resumo dele. Mensagens na fila ou aguardando aprovação são canceladas e ele sai das campanhas. A conversa no aplicativo do WhatsApp continua lá; aqui apaga só o cadastro. Não dá pra desfazer.",
+  "crm.wa.contact.deleteBodyOptOut":
+    "Este contato pediu pra parar (opt-out) ou está bloqueado: essa proteção fica guardada pra este número nesta conexão mesmo depois de excluir, então recriar o contato não libera mensagens de novo.",
+  "crm.wa.contact.deleteConfirm": "Excluir",
+  "crm.wa.contact.deleted": { one: "{count} contato excluído.", other: "{count} contatos excluídos." },
+  "crm.wa.table.selected": { one: "{count} selecionado", other: "{count} selecionados" },
+  "crm.wa.table.deleteSelected": "Excluir selecionados",
+  "crm.wa.table.clearSelection": "Limpar seleção",
+  "crm.wa.table.deleteTitle": { one: "Excluir {count} contato?", other: "Excluir {count} contatos?" },
+  "crm.wa.table.deleteBody":
+    "Isso apaga os contatos selecionados do CRM do WhatsApp, junto com as memórias privadas e resumos deles. Mensagens na fila ou aguardando aprovação são canceladas e eles saem das campanhas. As conversas no aplicativo do WhatsApp continuam lá; aqui apaga só o cadastro. A proteção de opt-out ou bloqueio fica guardada pra esses números nas conexões deles. Não dá pra desfazer.",
   "crm.wa.field.agent": "Agente",
   "crm.wa.field.connection": "Conexão",
   "crm.wa.field.company": "Empresa",
@@ -529,6 +545,7 @@ export const messages = {
   "crm.wa.activity.none": "Nenhuma atividade ainda.",
   "crm.wa.activity.kind.connectionAgentChanged": "Agente responsável alterado",
   "crm.wa.activity.kind.contactCreated": "Contato criado",
+  "crm.wa.activity.kind.contactDeleted": "Contato excluído",
   "crm.wa.activity.kind.consentOptIn": "Opt-in registrado",
   "crm.wa.activity.kind.consentOptOut": "Opt-out registrado",
   "crm.wa.activity.kind.consentBlock": "Contato bloqueado",
@@ -581,7 +598,8 @@ export const messages = {
   "crm.wa.field.nextActivity": "Próximo follow-up",
   "crm.wa.board.exportCsv": "Exportar CSV",
   "crm.wa.board.exportCsvNote": "Exporta os contatos do WhatsApp carregados em CSV.",
-  "crm.wa.warning.optedOut": "Este contato pediu pra parar de receber mensagens (opt-out). O agente não envia nada pra ele. Se ele autorizar de novo, use o botão \"Marcar que autorizou (opt-in)\" nos controles abaixo.",
+  "crm.wa.warning.optedOut":
+    'Este contato pediu pra parar de receber mensagens (opt-out). O agente não envia nada pra ele. Se ele autorizar de novo, use o botão "Marcar que autorizou (opt-in)" nos controles abaixo.',
   "crm.wa.warning.blocked": "Este contato está bloqueado. O agente não deve enviar mensagens para ele.",
   "crm.wa.warning.paused": "O agente está pausado para este contato. Retome nos controles abaixo.",
   "crm.wa.warning.manual": "Modo manual neste contato: o agente não envia sozinho.",
@@ -614,6 +632,11 @@ export const messages = {
   "crm.wa.error.idempotencyOutOfScope":
     "Esta chave de envio já foi usada em outro escopo. Gere uma chave nova para este envio.",
   "crm.wa.error.contactMissing": "Este contato não existe mais. Atualize o quadro e tente de novo.",
+  "crm.wa.error.contactSending":
+    "Não exclui agora: um contato do lote tem uma mensagem sendo enviada neste momento. Espere o envio terminar e exclua de novo; nenhum contato foi excluído.",
+  "crm.wa.error.contactProspect":
+    "Este número ainda é só um candidato de lista/pesquisa, fora do CRM visível. Etapa só depois da primeira mensagem real ou de a pessoa escrever.",
+  "crm.wa.error.invalidDeleteContacts": "Selecione de 1 a 1000 contatos para excluir e tente de novo.",
   "crm.wa.error.contactOutOfScope": "Este contato é de outro agente ou conexão, então não pode ser alterado aqui.",
   "crm.wa.error.connectionOutOfScope":
     "Esta conexão está fora do escopo do agente. Confira qual agente é dono do número.",

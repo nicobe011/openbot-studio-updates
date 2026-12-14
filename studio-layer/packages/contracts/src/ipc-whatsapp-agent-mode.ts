@@ -30,6 +30,7 @@ export const WA_AGENT_MODE_LIMITS = {
   intervalMinSeconds: 120,
   intervalMaxSeconds: 600,
   maxMessagesPerDay: 100_000,
+  deleteContacts: 1_000,
 } as const;
 
 export const WA_AGENT_MODE_MODES = ["automatic", "assisted", "manual"] as const;
@@ -130,6 +131,7 @@ export interface WaAgentModeContact {
   tags: string[];
   summary: string | null;
   lastMessageAt: string | null;
+  prospect?: boolean;
   nextActivityAt: string | null;
   createdAt: string;
   updatedAt: string;
@@ -280,6 +282,24 @@ export interface WaAgentModeUpdateContactInput {
   connectionId: string;
   contactId: string;
   patch: WaAgentModeContactPatch;
+}
+
+export interface WaAgentModeDeleteContactItem {
+  agentId: string;
+  connectionId: string;
+  contactId: string;
+}
+
+export interface WaAgentModeDeleteContactsInput {
+  items: WaAgentModeDeleteContactItem[];
+}
+
+export interface WaAgentModeDeleteContactsResult {
+  deleted: number;
+  contactIds: string[];
+  cancelledJobs: number;
+  memories: number;
+  suppressions: number;
 }
 
 export interface WaAgentModeRecordConsentInput {
@@ -658,6 +678,30 @@ export function isWaAgentModeUpdateContactInput(value: unknown): value is WaAgen
   );
 }
 
+export function isWaAgentModeDeleteContactsInput(value: unknown): value is WaAgentModeDeleteContactsInput {
+  return (
+    isDynamicRecord(value) &&
+    hasOnly(value, ["items"]) &&
+    Array.isArray(value.items) &&
+    value.items.length >= 1 &&
+    value.items.length <= WA_AGENT_MODE_LIMITS.deleteContacts &&
+    value.items.every((item) => isDynamicRecord(item) && hasOnly(item, [...SCOPED_KEYS]) && isScoped(item))
+  );
+}
+
+export function isWaAgentModeDeleteContactsResult(value: unknown): value is WaAgentModeDeleteContactsResult {
+  return (
+    isDynamicRecord(value) &&
+    hasOnly(value, ["deleted", "contactIds", "cancelledJobs", "memories", "suppressions"]) &&
+    integerInRange(value.deleted, 0, WA_AGENT_MODE_LIMITS.deleteContacts) &&
+    isIdList(value.contactIds, WA_AGENT_MODE_LIMITS.deleteContacts) &&
+    value.contactIds.length === value.deleted &&
+    isCount(value.cancelledJobs) &&
+    isCount(value.memories) &&
+    isCount(value.suppressions)
+  );
+}
+
 export function isWaAgentModeRecordConsentInput(value: unknown): value is WaAgentModeRecordConsentInput {
   return (
     isDynamicRecord(value) &&
@@ -939,6 +983,7 @@ export function isWaAgentModeContact(value: unknown): value is WaAgentModeContac
     isTags(value.tags) &&
     isNullableLabel(value.summary, WA_AGENT_MODE_LIMITS.notes) &&
     isNullable(value.lastMessageAt, isTimestamp) &&
+    (value.prospect === undefined || isBoolean(value.prospect)) &&
     isNullable(value.nextActivityAt, isTimestamp) &&
     isTimestamp(value.createdAt) &&
     isTimestamp(value.updatedAt)

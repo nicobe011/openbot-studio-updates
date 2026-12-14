@@ -418,7 +418,8 @@ export const messages = defineMessages("crm", {
   "crm.wa.table.lastActivity": "Last activity",
   "crm.wa.table.none": "No WhatsApp contacts yet",
   "crm.wa.table.number": "My number",
-  "crm.wa.board.howItWorks": "Each column is a pipeline stage and each card is a contact. Drag a card to another column (or use the card's ⋯ menu) to change its stage. Click a card to open the full contact record.",
+  "crm.wa.board.howItWorks":
+    "Each column is a pipeline stage and each card is a contact. Drag a card to another column (or use the card's ⋯ menu) to change its stage. Click a card to open the full contact record.",
   "crm.wa.table.count": { one: "{count} contact", other: "{count} contacts" },
   "crm.wa.status.new": "New",
   "crm.wa.status.inConversation": "In conversation",
@@ -464,6 +465,21 @@ export const messages = defineMessages("crm", {
   "crm.wa.contact.optOut": "Opt out",
   "crm.wa.contact.block": "Block",
   "crm.wa.contact.unblock": "Unblock",
+
+  "crm.wa.contact.delete": "Delete contact",
+  "crm.wa.contact.deleteTitle": "Delete {name}?",
+  "crm.wa.contact.deleteBody":
+    "This deletes the contact from the WhatsApp CRM, with its private memory and summary. Queued or approval-waiting messages are cancelled and it leaves campaigns. The conversation in the WhatsApp app stays there; this only deletes it here. This cannot be undone.",
+  "crm.wa.contact.deleteBodyOptOut":
+    "This contact opted out or is blocked: that protection is kept for this number on this connection even after deletion, so recreating it will not allow messages again.",
+  "crm.wa.contact.deleteConfirm": "Delete",
+  "crm.wa.contact.deleted": { one: "{count} contact deleted.", other: "{count} contacts deleted." },
+  "crm.wa.table.selected": { one: "{count} selected", other: "{count} selected" },
+  "crm.wa.table.deleteSelected": "Delete selected",
+  "crm.wa.table.clearSelection": "Clear selection",
+  "crm.wa.table.deleteTitle": { one: "Delete {count} contact?", other: "Delete {count} contacts?" },
+  "crm.wa.table.deleteBody":
+    "This deletes the selected contacts from the WhatsApp CRM, with their private memories and summaries. Queued or approval-waiting messages are cancelled and they leave campaigns. Conversations in the WhatsApp app stay there; this only deletes them here. Opt-out or block protection is kept for those numbers on their connections. This cannot be undone.",
   "crm.wa.field.agent": "Agent",
   "crm.wa.field.connection": "Connection",
   "crm.wa.field.company": "Company",
@@ -518,6 +534,7 @@ export const messages = defineMessages("crm", {
   "crm.wa.activity.none": "No activity yet.",
   "crm.wa.activity.kind.connectionAgentChanged": "Responsible agent changed",
   "crm.wa.activity.kind.contactCreated": "Contact created",
+  "crm.wa.activity.kind.contactDeleted": "Contact deleted",
   "crm.wa.activity.kind.consentOptIn": "Opt-in recorded",
   "crm.wa.activity.kind.consentOptOut": "Opt-out recorded",
   "crm.wa.activity.kind.consentBlock": "Contact blocked",
@@ -603,6 +620,11 @@ export const messages = defineMessages("crm", {
   "crm.wa.error.idempotencyOutOfScope":
     "This send key was already used in another scope. Generate a new key for this send.",
   "crm.wa.error.contactMissing": "This contact no longer exists. Refresh the board and try again.",
+  "crm.wa.error.contactSending":
+    "Not deleted now: a contact in the batch has a message being sent right now. Wait for the send to finish and delete again; nothing was deleted.",
+  "crm.wa.error.contactProspect":
+    "This number is still only a researched candidate, outside the visible CRM. A stage exists only after the first real message or when the person writes.",
+  "crm.wa.error.invalidDeleteContacts": "Select 1 to 1000 contacts to delete and try again.",
   "crm.wa.error.contactOutOfScope":
     "This contact belongs to another agent or connection, so it cannot be changed here.",
   "crm.wa.error.connectionOutOfScope":

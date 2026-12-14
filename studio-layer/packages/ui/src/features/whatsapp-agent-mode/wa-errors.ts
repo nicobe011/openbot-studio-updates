@@ -9,6 +9,9 @@ import type { AppTextKey } from "@openbot/i18n";
  */
 export const WA_ERROR_KEY: Record<string, AppTextKey> = {
   contact_missing: "crm.wa.error.contactMissing",
+  contact_sending: "crm.wa.error.contactSending",
+  contact_prospect: "crm.wa.error.contactProspect",
+  invalid_delete_contacts: "crm.wa.error.invalidDeleteContacts",
   contact_out_of_scope: "crm.wa.error.contactOutOfScope",
   connection_out_of_scope: "crm.wa.error.connectionOutOfScope",
   campaign_out_of_scope: "crm.wa.error.campaignOutOfScope",

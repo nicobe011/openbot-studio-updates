@@ -3,7 +3,6 @@ import { WHATSAPP_AGENT_MODE_ROUTES } from "@openbot/contracts/team-protocol/wha
 import type { TeamApiRequest } from "@openbot/team-client/team-api-requests";
 import {
   decodeRemoteWaAgentModeActivityList,
-  decodeRemoteWaAgentModeContactMessageList,
   decodeRemoteWaAgentModeCampaign,
   decodeRemoteWaAgentModeCampaignList,
   decodeRemoteWaAgentModeCampaignStats,
@@ -11,7 +10,9 @@ import {
   decodeRemoteWaAgentModeConnectionAgentList,
   decodeRemoteWaAgentModeContact,
   decodeRemoteWaAgentModeContactList,
+  decodeRemoteWaAgentModeContactMessageList,
   decodeRemoteWaAgentModeCreateCampaignResult,
+  decodeRemoteWaAgentModeDeleteContactsResult,
   decodeRemoteWaAgentModeImportContactsCsvResult,
   decodeRemoteWaAgentModeMemory,
   decodeRemoteWaAgentModeMemoryList,
@@ -42,6 +43,8 @@ export function webWhatsAppAgentModeActions(request: () => TeamApiRequest): WaAg
     upsertContact: (input) => post(routes.upsertContact, decodeRemoteWaAgentModeContact, input),
     updateContact: (contact, patch) =>
       post(routes.updateContact, decodeRemoteWaAgentModeContact, { ...scoped(contact), patch }),
+    deleteContacts: (contacts) =>
+      post(routes.deleteContacts, decodeRemoteWaAgentModeDeleteContactsResult, { items: contacts.map(scoped) }),
     recordConsent: (contact, kind, source) =>
       post(routes.recordConsent, decodeRemoteWaAgentModeContact, { ...scoped(contact), kind, source }),
     listMemories: (contact) =>

@@ -129,6 +129,7 @@ try {
     userDataPath: userData,
     currentVersion: "0.88.0",
     currentBuild: 4,
+    defaultManifestUrl: null,
     allowHttpForTests: true,
     openInstaller: async (path) => {
       opened.push(path);
@@ -178,6 +179,7 @@ try {
     userDataPath: userData,
     currentVersion: "0.88.0",
     currentBuild: 4,
+    defaultManifestUrl: null,
     allowHttpForTests: true,
     openInstaller: async () => "",
   });
@@ -200,6 +202,7 @@ try {
     userDataPath: join(root, "mismatch"),
     currentVersion: "0.88.0",
     currentBuild: 4,
+    defaultManifestUrl: null,
     allowHttpForTests: true,
     openInstaller: async () => "",
   });
@@ -247,6 +250,84 @@ try {
   status = await silentService.checkSavedManifest();
   equal(status.phase, "idle", "auto-check failure is silent before the updates repo exists");
   equal(status.errorCode, null, "silent auto-check shows no error");
+
+  const staleDir = join(root, "stale-persisted");
+  await mkdir(staleDir, { recursive: true });
+  await writeFile(
+    join(staleDir, "temporary-update.json"),
+    `${JSON.stringify({ manifestUrl: `${base}/older.json` })}\n`,
+  );
+  const fixedService = new TemporaryUpdateService({
+    userDataPath: staleDir,
+    currentVersion: "0.88.0",
+    currentBuild: 4,
+    defaultManifestUrl: `${base}/good.json`,
+    allowHttpForTests: true,
+    openInstaller: async () => "",
+  });
+  status = await fixedService.loadPersistedManifestUrl();
+  equal(status.manifestUrl, `${base}/good.json`, "fixed manifest URL wins over a stale persisted link");
+  const migrated = JSON.parse(await readFile(join(staleDir, "temporary-update.json"), "utf8"));
+  equal(
+    isDynamicRecord(migrated) ? migrated.manifestUrl : null,
+    `${base}/good.json`,
+    "stale persisted link is migrated to the fixed URL",
+  );
+  status = await fixedService.check(`${base}/older.json`);
+  const afterManualCheck = JSON.parse(await readFile(join(staleDir, "temporary-update.json"), "utf8"));
+  equal(
+    isDynamicRecord(afterManualCheck) ? afterManualCheck.manifestUrl : null,
+    `${base}/good.json`,
+    "manual check of another link does not overwrite the fixed URL",
+  );
+
+  const slowBodyService = new TemporaryUpdateService({
+    userDataPath: join(root, "slow-body"),
+    currentVersion: "0.88.0",
+    currentBuild: 4,
+    defaultManifestUrl: null,
+    allowHttpForTests: true,
+    fetchTimeoutMs: 50,
+    fetchImpl: (async (input: string) => {
+      const url = String(input);
+      if (url.endsWith("/manifest.json"))
+        return new Response(JSON.stringify(manifestFor("0.88.0", { build: 5 })), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      const body = new ReadableStream<Uint8Array>({
+        async start(controller) {
+          controller.enqueue(installerBytes.subarray(0, 1024));
+          await new Promise((done) => setTimeout(done, 250));
+          controller.enqueue(installerBytes.subarray(1024));
+          controller.close();
+        },
+      });
+      return new Response(body, { status: 200 });
+    }) as typeof fetch,
+    openInstaller: async () => "",
+  });
+  status = await slowBodyService.check(`${base}/manifest.json`);
+  equal(status.phase, "available", "slow-body manifest checks");
+  status = await slowBodyService.download();
+  equal(status.phase, "ready", "installer body slower than the header timeout still downloads");
+  equal(status.downloadedBytes, installerBytes.byteLength, "slow body downloaded in full");
+
+  const slowHeadersService = new TemporaryUpdateService({
+    userDataPath: join(root, "slow-headers"),
+    currentVersion: "0.88.0",
+    currentBuild: 4,
+    defaultManifestUrl: null,
+    allowHttpForTests: true,
+    fetchTimeoutMs: 50,
+    fetchImpl: ((_input: string, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+      })) as typeof fetch,
+    openInstaller: async () => "",
+  });
+  status = await slowHeadersService.check(`${base}/manifest.json`);
+  equal(status.phase, "error", "headers slower than the timeout still fail");
 
   await mkdir(OUT, { recursive: true });
   await writeFile(

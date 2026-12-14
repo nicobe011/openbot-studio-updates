@@ -2,12 +2,13 @@ import type {
   WaAgentModeActivity,
   WaAgentModeCampaign,
   WaAgentModeCampaignStatus,
-  WaAgentModeContactMessage,
   WaAgentModeConnectionAgent,
   WaAgentModeConsentKind,
   WaAgentModeContact,
   WaAgentModeContactInput,
+  WaAgentModeContactMessage,
   WaAgentModeContactPatch,
+  WaAgentModeDeleteContactsResult,
   WaAgentModeJobStatus,
   WaAgentModeMemory,
   WaAgentModeMemoryKind,
@@ -54,6 +55,7 @@ export type WaPipelineWithStages = WaAgentModePipelineWithStages;
 export type WaCampaign = WaAgentModeCampaign;
 export type WaActivity = WaAgentModeActivity;
 export type WaContactMessage = WaAgentModeContactMessage;
+export type WaDeleteContactsResult = WaAgentModeDeleteContactsResult;
 export type WaOverview = WaAgentModeOverview;
 
 export interface WaConnectionAgentInput {
@@ -109,6 +111,7 @@ export interface WaAgentModeActions {
   listContacts(filter: WaContactFilter): Promise<WaContact[]>;
   upsertContact(input: WaContactInput): Promise<WaContact>;
   updateContact(contact: WaContact, patch: WaContactPatch): Promise<WaContact>;
+  deleteContacts(contacts: readonly WaContact[]): Promise<WaDeleteContactsResult>;
   recordConsent(contact: WaContact, kind: WaConsentKind, source: string): Promise<WaContact>;
   listMemories(contact: WaContact): Promise<WaContactMemory[]>;
   addMemory(contact: WaContact, kind: WaMemoryKind, content: string): Promise<WaContactMemory>;
@@ -169,4 +172,11 @@ export function whatsappAttentionCount(
       !liveOrSetup.has(connection.state) ||
       (!hasOrchestrator && ownersReady && !agentControlledIds?.has(connection.workspaceId)),
   ).length;
+}
+
+const WA_MODE_RANK: Record<WaMode, number> = { automatic: 0, assisted: 1, manual: 2 };
+
+export function waEffectiveMode(connectionMode: WaMode, modeOverride: WaMode | null | undefined): WaMode {
+  if (!modeOverride) return connectionMode;
+  return WA_MODE_RANK[modeOverride] > WA_MODE_RANK[connectionMode] ? modeOverride : connectionMode;
 }

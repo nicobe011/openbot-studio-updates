@@ -1,6 +1,16 @@
 export const WA_OPERATION_MODES = ["automatic", "assisted", "manual"] as const;
 export type WaOperationMode = (typeof WA_OPERATION_MODES)[number];
 
+const WA_MODE_RANK: Record<WaOperationMode, number> = { automatic: 0, assisted: 1, manual: 2 };
+
+export function waEffectiveMode(
+  connectionMode: WaOperationMode,
+  modeOverride: WaOperationMode | null | undefined,
+): WaOperationMode {
+  if (!modeOverride) return connectionMode;
+  return WA_MODE_RANK[modeOverride] > WA_MODE_RANK[connectionMode] ? modeOverride : connectionMode;
+}
+
 export const WA_OPT_IN_STATUSES = ["unknown", "granted", "denied", "opted_out"] as const;
 export type WaOptInStatus = (typeof WA_OPT_IN_STATUSES)[number];
 
@@ -74,6 +84,19 @@ export interface WaConnectionAgentInput {
   sendWindowTimeZone?: string | null;
 }
 
+export const WA_CONTACT_SOURCES = [
+  "inbound",
+  "fromme_manual",
+  "send_tool",
+  "create_tool",
+  "import",
+  "ui",
+  "final_answer",
+  "manual_ui",
+  "csv",
+] as const;
+export type WaContactSource = (typeof WA_CONTACT_SOURCES)[number];
+
 export interface WaContact {
   contactId: string;
   connectionId: string;
@@ -98,6 +121,7 @@ export interface WaContact {
   tags: string[];
   summary: string | null;
   lastMessageAt: string | null;
+  prospect: boolean;
   nextActivityAt: string | null;
   nextActivityText: string | null;
   createdAt: string;
@@ -120,6 +144,22 @@ export interface WaContactInput {
   optInStatus?: WaOptInStatus;
   optInSource?: string | null;
   tags?: string[];
+  source?: WaContactSource;
+  prospect?: boolean;
+}
+
+export interface WaDeleteContactItem {
+  agentId: string;
+  connectionId: string;
+  contactId: string;
+}
+
+export interface WaDeleteContactsResult {
+  deleted: number;
+  contactIds: string[];
+  cancelledJobs: number;
+  memories: number;
+  suppressions: number;
 }
 
 export interface WaContactMemory {

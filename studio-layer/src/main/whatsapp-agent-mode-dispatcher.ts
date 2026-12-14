@@ -25,6 +25,8 @@ export interface WaAgentModeDispatcher {
 
 const TICK_MS = 5_000;
 const CLAIM_LIMIT = 20;
+const PRESENCE_TIMEOUT_MS = 3_000;
+export const WA_TRANSIENT_MAX_ATTEMPTS = 50;
 
 /**
  * Adapter failures that definitively did not deliver: the job fails instead
@@ -86,27 +88,86 @@ export function createWaAgentModeDispatcher(options: {
   let timer: ReturnType<typeof setInterval> | null = null;
   let running = false;
 
-  async function paused(job: WaSendJob, placeId: string): Promise<void> {
-    if (!presence || job.typingSeconds <= 0) return;
+  const composingJobs = new Map<string, { connectionId: string; placeId: string; notBefore: string }>();
+
+  async function sendPresence(connectionId: string, placeId: string, state: "composing" | "paused"): Promise<void> {
+    if (!presence) return;
     try {
-      await Effect.runPromise(presence(job.connectionId, placeId, "paused"));
+      await Effect.runPromise(
+        presence(connectionId, placeId, state).pipe(
+          Effect.timeout(PRESENCE_TIMEOUT_MS),
+          Effect.catch(() => Effect.void),
+        ),
+      );
     } catch {
       return;
+    }
+  }
+
+  async function paused(job: WaSendJob, placeId: string): Promise<void> {
+    composingJobs.delete(job.jobId);
+    if (job.typingSeconds <= 0) return;
+    await sendPresence(job.connectionId, placeId, "paused");
+  }
+
+  function typingGateOpen(job: WaSendJob): string | null {
+    try {
+      const owner = store.connectionAgent(job.connectionId);
+      if (!owner || owner.agentId !== job.agentId) return null;
+      const contact = store.contact(job.contactId);
+      if (
+        contact.blocked ||
+        contact.paused ||
+        contact.optInStatus === "opted_out" ||
+        contact.optInStatus === "denied" ||
+        store.effectiveMode(owner, contact) === "manual"
+      )
+        return null;
+      return contact.jid ?? `${contact.phone}@s.whatsapp.net`;
+    } catch {
+      return null;
     }
   }
 
   async function composing(): Promise<void> {
     if (!presence) return;
     const at = now();
+    const active = new Set<string>();
     for (const job of store.listJobs({ status: "queued", limit: 200 })) {
       if (job.typingSeconds <= 0) continue;
       const due = Date.parse(job.notBefore);
       if (at < due - job.typingSeconds * 1000 || at >= due) continue;
+      const placeId = typingGateOpen(job);
+      if (!placeId) continue;
+      active.add(job.jobId);
+      composingJobs.set(job.jobId, { connectionId: job.connectionId, placeId, notBefore: job.notBefore });
+      await sendPresence(job.connectionId, placeId, "composing");
+    }
+    await reconcileComposing(active, false);
+  }
+
+  async function reconcileComposing(active: ReadonlySet<string>, afterClaim: boolean): Promise<void> {
+    if (!presence) return;
+    const at = now();
+    for (const [jobId, tracked] of [...composingJobs]) {
+      if (active.has(jobId)) continue;
+      let current: WaSendJob | null = null;
       try {
-        const contact = store.contact(job.contactId);
-        const placeId = contact.jid ?? `${contact.phone}@s.whatsapp.net`;
-        await Effect.runPromise(presence(job.connectionId, placeId, "composing"));
-      } catch {}
+        current = store.job(jobId);
+      } catch {
+        current = null;
+      }
+      const due = current ? Date.parse(current.notBefore) : 0;
+      const stillTyping =
+        current?.status === "queued" &&
+        typingGateOpen(current) !== null &&
+        current.notBefore === tracked.notBefore &&
+        at >= due - current.typingSeconds * 1000 &&
+        at < due;
+      if (stillTyping) continue;
+      if (!afterClaim && current?.status === "queued" && at >= due && current.notBefore === tracked.notBefore) continue;
+      composingJobs.delete(jobId);
+      await sendPresence(tracked.connectionId, tracked.placeId, "paused");
     }
   }
 
@@ -130,7 +191,7 @@ export function createWaAgentModeDispatcher(options: {
         return;
       }
       if (code !== null && WA_TRANSIENT_POST_FAILURES.has(code)) {
-        store.retryJob(job.jobId, code);
+        store.retryJob(job.jobId, code, WA_TRANSIENT_MAX_ATTEMPTS);
         return;
       }
       store.completeJob(job.jobId, "uncertain", error instanceof Error ? error.message : "post_failed_unknown");
@@ -147,7 +208,7 @@ export function createWaAgentModeDispatcher(options: {
       return;
     }
     if (code !== null && WA_TRANSIENT_POST_FAILURES.has(code)) {
-      store.retryJob(job.jobId, code);
+      store.retryJob(job.jobId, code, WA_TRANSIENT_MAX_ATTEMPTS);
       return;
     }
     if (result.failure === "refused") {
@@ -155,7 +216,7 @@ export function createWaAgentModeDispatcher(options: {
       return;
     }
     if (result.failure === "not-running" || result.failure === "gone") {
-      store.retryJob(job.jobId, `whatsapp_connection_${result.failure}`);
+      store.retryJob(job.jobId, `whatsapp_connection_${result.failure}`, WA_TRANSIENT_MAX_ATTEMPTS);
       return;
     }
     // "unknown" without a definitive code: delivery is unconfirmed, never resent.
@@ -210,6 +271,7 @@ export function createWaAgentModeDispatcher(options: {
       await composing();
       store.processRunningCampaigns(CLAIM_LIMIT);
       for (const job of store.claimDueJobs(CLAIM_LIMIT)) await deliver(job);
+      await reconcileComposing(new Set(), true);
     } catch (error) {
       warn("WhatsApp Agent Mode dispatch failed.", {
         error: error instanceof Error ? error.name : "unknown",
